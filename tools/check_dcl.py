@@ -132,6 +132,41 @@ def check_dialogs(text: str) -> int:
     return errs
 
 
+def check_dialog_buttons(text: str) -> int:
+    """AutoCAD DCL 硬性要求：每个 dialog 必须含 is_cancel / is_default 按钮。
+
+    否则 load_dialog/new_dialog 会弹「对话框 xxx 既无"确定"又无"取消"按钮」。
+    之前删除重复工具条时误删了 cancel 按钮，故加此护栏。
+    """
+    errs = 0
+    dialogs = {}
+    for m in re.finditer(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*dialog\s*\{", text):
+        name = m.group(1)
+        i = m.end() - 1
+        depth = 0
+        for j in range(i, len(text)):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    dialogs[name] = text[i:j + 1]
+                    break
+    if not dialogs:
+        print("[FAIL] 未解析到任何 dialog 定义")
+        return 1
+    for name, body in dialogs.items():
+        has_btn = (re.search(r'is_cancel\s*=\s*(true|"1"|1)', body, re.I)
+                   or re.search(r'is_default\s*=\s*(true|"1"|1)', body, re.I)
+                   or re.search(r":\s*(ok_button|ok_cancel|ok_cancel_help|ok_cancel_help_errtile|ok_cancel_help_info)\b", body))
+        if not has_btn:
+            print(f'[FAIL] 对话框 {name} 缺少 is_cancel/is_default 按钮（AutoCAD 会报「既无确定又无取消按钮」）')
+            errs += 1
+    if errs == 0:
+        print(f"[OK] 所有对话框({len(dialogs)}个)均有 is_cancel/is_default 按钮")
+    return errs
+
+
 def main():
     raw = open(DCL, "rb").read()
     total, text = check_encoding(raw)
@@ -142,6 +177,7 @@ def main():
     total += check_tiles(text)
     total += check_braces(text)
     total += check_dialogs(text)
+    total += check_dialog_buttons(text)
     print("\n" + "=" * 46)
     if total == 0:
         print("DCL 静态检查全部通过")

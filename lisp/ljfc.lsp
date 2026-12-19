@@ -1,5 +1,5 @@
 ;;; ============================================================
-;;; LJFC.LSP —— 路基横断面分层插件 V8.1（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
+;;; LJFC.LSP —— 路基横断面分层插件 V8.2（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
 ;;; 命令：LJFC 或 DM
 ;;; 界面/操作与「横断面路基分层3.3」一致：
 ;;;   分层线设置 → 数据导出设置 → 画分层线/参照线分层/提取数据/出资料
@@ -1621,7 +1621,9 @@
             (action_tile "btn_ref"      "(ljfc-read-main) (ljfc-cfg-set 'run-mode 1) (done_dialog 1)")
             (action_tile "btn_extract"  "(ljfc-read-main) (ljfc-cfg-set 'run-mode 2) (done_dialog 1)")
             (action_tile "btn_data"     "(ljfc-read-main) (ljfc-cfg-set 'run-mode 3) (done_dialog 7)")
-            ;; 面板无第二排按钮（与 3.0/3.3 视频一致），点右上角 × 或按 ESC 关闭 → start_dialog 返回 0
+            ;; 底部最小「关闭」按钮（DCL 必须有 is_cancel 按钮，否则面板无法加载）
+            (action_tile "cancel" "(done_dialog 0)")
+            ;; 右上角 × 关闭 → start_dialog 返回 0
             (setq ret (start_dialog))
             (cond
               ((= ret 1) (setq ok T  go nil))
@@ -2006,7 +2008,7 @@
 )
 
 (defun C:LJFC (/ ss i sec results res total top-layer e export-results)
-  (princ "\n=== 路基横断面分层 V8.1（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
+  (princ "\n=== 路基横断面分层 V8.2（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
   (if (not (ljfc-dialog))
     (princ "\n  已取消。")
     (if (= (ljfc-cfg 'run-mode) 1)
@@ -2078,5 +2080,5 @@
 ;;; DM 快捷键（与 QTools 一致）
 (defun C:DM () (C:LJFC))
 
-(princ "\n路基横断面分层 V8.1 已加载。命令：LJFC 或 DM")
+(princ "\n路基横断面分层 V8.2 已加载。命令：LJFC 或 DM")
 (princ)

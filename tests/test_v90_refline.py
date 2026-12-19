@@ -91,7 +91,7 @@ class TestDialogCleanup(unittest.TestCase):
 
     def test_duplicate_toolbar_removed(self):
         for key in ("btn_recognize", "btn_output", "btn_first",
-                    "btn_default", "btn_help", "cancel"):
+                    "btn_default", "btn_help"):
             self.assertNotIn(f'key = "{key}"', self.main, key)
 
     def test_main_buttons_kept(self):
@@ -99,7 +99,10 @@ class TestDialogCleanup(unittest.TestCase):
             self.assertIn(f'key = "{key}"', self.main, key)
 
     def test_main_dialog_only_one_button_row(self):
-        self.assertEqual(self.main.count(": button "), 4)
+        # 4 个主功能按钮 + 1 个 DCL 必需的 is_cancel 小关闭按钮
+        self.assertEqual(self.main.count(": button "), 5)
+        self.assertIn('key = "cancel"', self.main)
+        self.assertIn("is_cancel = true", self.main)
 
     def test_lsp_no_dead_action_tiles(self):
         for key in ("btn_recognize", "btn_output", "btn_first",
@@ -107,11 +110,32 @@ class TestDialogCleanup(unittest.TestCase):
             self.assertNotIn(f'(action_tile "{key}"', self.lsp, key)
             self.assertNotIn(f'(get_tile "{key}")', self.lsp, key)
 
-    def test_no_action_tile_cancel_in_main(self):
-        # 主面板无取消按钮，取消仅由窗口关闭触发（start_dialog 返回 0）
+    def test_main_has_cancel_action_tile(self):
+        # DCL 要求对话框必须有 is_cancel 按钮，主面板关闭按钮必须接线返回 0
         start = self.lsp.index("(defun ljfc-dialog (")
         end = self.lsp.index(";;; ==================== 处理单个断面", start)
-        self.assertNotIn('(action_tile "cancel"', self.lsp[start:end])
+        body = self.lsp[start:end]
+        self.assertIn('(action_tile "cancel" "(done_dialog 0)")', body)
+
+    def test_every_dialog_has_ok_or_cancel_button(self):
+        # 防止再犯「对话框既无确定又无取消按钮」的加载错误
+        dialogs = {}
+        for m in re.finditer(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*dialog\s*\{", self.dcl):
+            i = m.end() - 1
+            depth = 0
+            for j in range(i, len(self.dcl)):
+                if self.dcl[j] == "{":
+                    depth += 1
+                elif self.dcl[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        dialogs[m.group(1)] = self.dcl[i:j + 1]
+                        break
+        self.assertTrue(dialogs)
+        for name, body in dialogs.items():
+            ok = re.search(r'is_cancel\s*=\s*true', body) or re.search(r'is_default\s*=\s*true', body) \
+                 or re.search(r":\s*(ok_button|ok_cancel|ok_cancel_help)\b", body)
+            self.assertIsNotNone(ok, f"{name} 缺少 is_cancel/is_default 按钮")
 
 
 class TestRefFlowText(unittest.TestCase):

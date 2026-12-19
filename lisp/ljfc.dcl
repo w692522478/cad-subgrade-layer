@@ -80,8 +80,14 @@ ljfc_main : dialog {
             : button { key = "btn_data"; label = "出资料"; width = 14; }
         }
 
-        // 底部提示（与 3.0/3.3 面板一致：无第二排按钮，点右上角 × 或按 ESC 关闭）
-        : text { label = "点右上角 × 关闭面板"; alignment = centered; }
+        // 底部提示 + 最小「关闭」按钮
+        // 注意：AutoCAD DCL 要求每个对话框必须有一个 is_cancel 或 is_default 按钮，
+        // 否则 new_dialog 报「既无"确定"又无"取消"按钮」。这里只保留一个小按钮，
+        // 不恢复原来的第二排工具条。
+        : row {
+            : text { label = "点右上角 × 或「关闭」退出面板"; alignment = left; }
+            : button { key = "cancel"; label = "关 闭"; is_cancel = true; width = 8; }
+        }
     }
 }
 
