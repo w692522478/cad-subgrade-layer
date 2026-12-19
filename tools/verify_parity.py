@@ -49,11 +49,18 @@ def lisp_horizontal_intersections(verts, y, eps=EPS):
 
 
 def lisp_parse_thicks(s):
-    """'0.2+0.3+0.25' -> [0.2, 0.3, 0.25]"""
+    """支持乘数写法：'0.2+0.3+0.25' -> [0.2,0.3,0.25]；'0.3*2+0.2' -> [0.3,0.3,0.2]"""
     out = []
     for part in s.split("+"):
         part = part.strip()
-        if part:
+        if not part:
+            continue
+        if "*" in part:
+            a, n = part.split("*", 1)
+            v, cnt = float(a), int(n)
+            if v > EPS and 0 < cnt < 1000:
+                out.extend([v] * cnt)
+        else:
             v = float(part)
             if v > EPS:
                 out.append(v)
@@ -154,6 +161,56 @@ def verify_equal(poly, thick, station="K1+200"):
     return lisp
 
 
+def verify_thick_multiplier():
+    """V7.2 层厚乘数写法 0.3*2+0.2 解析验证"""
+    cases = [
+        ("0.2+0.3+0.25", [0.2, 0.3, 0.25]),
+        ("0.3*2+0.2", [0.3, 0.3, 0.2]),
+        ("0.2*3+0.15*2", [0.2, 0.2, 0.2, 0.15, 0.15]),
+        ("0.25", [0.25]),
+    ]
+    for s, expected in cases:
+        got = lisp_parse_thicks(s)
+        assert len(got) == len(expected), f"{s}: 层数 {len(got)} != {len(expected)}"
+        for a, b in zip(got, expected):
+            assert abs(a - b) < 1e-9, f"{s}: {got} != {expected}"
+    print("[OK] 层厚乘数解析：0.3*2+0.2 → [0.3,0.3,0.2] 等 4 组用例通过")
+
+
+def verify_zone_multiplier(poly, exact):
+    """V7.2 默认配置（乘数写法）分区分层验证"""
+    cfg = {
+        "z96": "0.3*2+0.2", "c96": 1,
+        "z95": "", "c95": 6,
+        "z94": "0.2*2+0.3", "c94": 2,
+        "z93": "0.3", "c93": 3,
+    }
+    ys = [p[1] for p in poly]
+    bands = lisp_build_bands(max(ys), min(ys), cfg)
+    layers = lisp_number_layers(lisp_compute(poly, bands), 1)
+
+    zones = [L[10] for L in layers]
+    n96, n94, n93 = zones.count(96), zones.count(94), zones.count(93)
+    # 96区 0.3+0.3+0.2=0.8m → 3层；94区 0.2+0.2+0.3=0.7m → 3层；余 2.5m/0.3 → 9层(末层0.1)
+    assert n96 == 3, f"96区应3层，实得{n96}"
+    assert n94 == 3, f"94区应3层，实得{n94}"
+    assert n93 == 9, f"93区应9层，实得{n93}"
+
+    nos = [L[12] for L in layers]
+    assert nos == list(range(len(layers), 0, -1)), f"层号编排错误: {nos}"
+    assert all(L[11] == 1 for L in layers[:3]), "96区颜色错误"
+    assert all(L[11] == 2 for L in layers[3:6]), "94区颜色错误"
+    assert all(L[11] == 3 for L in layers[6:]), "93区颜色错误"
+
+    total = sum(L[5] for L in layers)
+    assert abs(total - exact) < 1e-6, f"分区面积合计 {total} != 精确值 {exact}"
+    assert abs(layers[-1][1] - 0.0) < 1e-9, "末层未落到地面线"
+
+    print(f"[OK] V7.2分区分层：96区{n96}/94区{n94}/93区{n93}层，"
+          f"共{len(layers)}层，面积合计={total:.4f} m2（精确值 {exact:.4f}）")
+    return layers
+
+
 def verify_zones(poly, exact):
     cfg = {
         "z96": "0.2+0.2+0.2+0.2", "c96": 1,
@@ -171,24 +228,16 @@ def verify_zones(poly, exact):
     assert n94 == 3, f"94区应3层，实得{n94}"
     assert n93 == 9, f"93区应9层，实得{n93}"
 
-    # 层号：底层=1，顶层=总数，连续无重复
     nos = [L[12] for L in layers]
     assert nos == list(range(len(layers), 0, -1)), f"层号编排错误: {nos}"
-
-    # 区号自上而下 96->94->93
     assert zones[:4] == [96] * 4 and zones[4:7] == [94] * 3
     assert zones[7:] == [93] * 9, f"93区顺序错误: {zones[7:]}"
-
-    # 颜色号按区
     assert all(L[11] == 1 for L in layers[:4]), "96区颜色错误"
     assert all(L[11] == 2 for L in layers[4:7]), "94区颜色错误"
     assert all(L[11] == 3 for L in layers[7:]), "93区颜色错误"
 
-    # 面积合计 == 精确断面面积
     total = sum(L[5] for L in layers)
     assert abs(total - exact) < 1e-6, f"分区面积合计 {total} != 精确值 {exact}"
-
-    # 末层底高程 == 地面高程
     assert abs(layers[-1][1] - 0.0) < 1e-9, "末层未落到地面线"
 
     print(f"[OK] 分区层带等价性：96区{n96}层/94区{n94}层/93区{n93}层，"
@@ -221,8 +270,12 @@ def main():
     verify_equal(poly, 0.4)
     verify_equal(poly, 0.3)
 
-    print("\n2) 分区层厚组合（V4.0 新增逻辑）")
-    layers = verify_zones(poly, exact)
+    print("\n2) 分区层厚组合（V4.0 逻辑）")
+    verify_zones(poly, exact)
+
+    print("\n3) V7.2 层厚乘数写法")
+    verify_thick_multiplier()
+    layers = verify_zone_multiplier(poly, exact)
 
     out = os.path.join(ROOT, "samples", "sample_layer_data.csv")
     export_sample_csv(layers, poly, 0.0, out)
