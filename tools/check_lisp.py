@@ -184,6 +184,38 @@ def check_dialog_interaction(lsp_text: str) -> int:
     return errs
 
 
+def check_dxf_point_safety(lsp_text: str) -> int:
+    """防止 DXF 坐标组码被当标量使用导致 numberp 崩溃。
+
+    group 10/11 在不同 CAD/实体下可能是标量 X 或点 (x y z)：
+    直接 (cdr (assoc 10 ed)) 参与减法会把点当数字 -> 参数类型错误 numberp。
+    规则：除健壮提取函数 ljfc-pt10/ljfc-pt11 的定义本身外，
+    任何函数体不得直接出现 (cdr (assoc 10/11 ...))；必须调用 ljfc-pt10/pt11。
+    """
+    errs = 0
+    lines = lsp_text.split("\n")
+    starts = [i for i, l in enumerate(lines) if l.startswith("(defun ")]
+    allowed = {"ljfc-pt10", "ljfc-pt11"}
+    pat = re.compile(r'\(cdr\s*\(assoc\s+(10|11)\b', re.I)
+    for k, s in enumerate(starts):
+        m = re.match(r'\(defun\s+([^\s()]+)', lines[s])
+        if not m:
+            continue
+        fn = m.group(1)
+        if fn in allowed:
+            continue
+        e = starts[k + 1] if k + 1 < len(starts) else len(lines)
+        body = "\n".join(lines[s:e])
+        body_clean, _ = strip_comments_and_strings(body)
+        hits = pat.findall(body_clean)
+        if hits:
+            print(f"[FAIL] {fn} 直接读取 DXF 组码 {hits}（应改用 ljfc-pt10/pt11）")
+            errs += 1
+    if errs == 0:
+        print("[OK] DXF 坐标读取全部经健壮函数（无裸 cdr-assoc 10/11）")
+    return errs
+
+
 def check_algorithm_parity(lsp_clean: str) -> int:
     """核对 AutoLISP 与 Python 参考算法的关键常量/公式一致。"""
     errs = 0
@@ -216,6 +248,7 @@ def main():
     total += check_functions(lsp_text, lsp_clean)
     total += check_dcl_keys(lsp_text, dcl_text, lsp_text)
     total += check_dialog_interaction(lsp_text)
+    total += check_dxf_point_safety(lsp_text)
     total += check_algorithm_parity(lsp_clean)
 
     print("\n" + ("=" * 40))

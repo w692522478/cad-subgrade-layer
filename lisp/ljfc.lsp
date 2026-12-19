@@ -103,6 +103,34 @@
 
 (defun ljfc-trim (s) (vl-string-trim " \t\r\n" s))
 
+;;; ---------- 健壮的 DXF 坐标读取 ----------
+;;; AutoCAD 实体组码有两种编码方式，历史上都出现过：
+;;;   A) 标量式：group 10 = X（数）, group 20 = Y（数）, group 11 = X2, group 21 = Y2
+;;;      —— 典型于 LINE、TEXT 的常规 entget
+;;;   B) 点样式：group 10 = (X Y Z)（list）, group 11 = (X2 Y2 Z2)（list）
+;;;      —— 部分版本/OBJECTARX 写入的 LINE、POINT、INSERT
+;;; 若把 B 的 (X Y Z) 当数字参与 (- a b)，会触发 "参数类型错误: numberp"。
+;;; 以下函数统一返回 2D 点 (x y)，屏蔽两种编码差异。
+(defun ljfc-pt10 (ed / g10 g20)
+  (setq g10 (cdr (assoc 10 ed)) g20 (cdr (assoc 20 ed)))
+  (cond
+    ((and g10 (listp g10)) (list (car g10) (cadr g10)))       ; 点样式 (x y z)
+    ((and g10 (numberp g10))
+      (list g10 (if (numberp g20) g20 0.0)))                  ; 标量式 10=X 20=Y
+    (T nil)
+  )
+)
+
+(defun ljfc-pt11 (ed / g11 g21)
+  (setq g11 (cdr (assoc 11 ed)) g21 (cdr (assoc 21 ed)))
+  (cond
+    ((and g11 (listp g11)) (list (car g11) (cadr g11)))       ; 点样式 (x2 y2 z2)
+    ((and g11 (numberp g11))
+      (list g11 (if (numberp g21) g21 0.0)))                  ; 标量式 11=X2 21=Y2
+    (T nil)
+  )
+)
+
 ;;; 小数格式化：pad=1 补零，pad=0 去尾零
 (defun ljfc-fmt (x n pad / s lastch)
   (setq s (rtos x 2 n))
@@ -866,13 +894,15 @@
             (cond
               ((= typ "LINE")
                 ;; 只认近竖直线：两端 X 差小于两端 Y 差
-                (setq verts (list
-                  (list (cdr (assoc 10 ed)) (cdr (assoc 20 ed)))
-                  (list (cdr (assoc 11 ed)) (cdr (assoc 21 ed)))))
-                (if (<= (ljfc-abs (- (car (car verts)) (car (cadr verts))))
-                        (ljfc-abs (- (cadr (car verts)) (cadr (cadr verts)))))
-                  (setq p (list (/ (+ (car (car verts)) (car (cadr verts))) 2.0)
-                                (/ (+ (cadr (car verts)) (cadr (cadr verts))) 2.0)))
+                ;; 关键：组码 10/11 可能是标量(X)或点(x y z)，统一用健壮提取
+                (setq verts (list (ljfc-pt10 ed) (ljfc-pt11 ed)))
+                (if (and (car verts) (cadr verts))
+                  (if (<= (ljfc-abs (- (car (car verts)) (car (cadr verts))))
+                          (ljfc-abs (- (cadr (car verts)) (cadr (cadr verts)))))
+                    (setq p (list (/ (+ (car (car verts)) (car (cadr verts))) 2.0)
+                                  (/ (+ (cadr (car verts)) (cadr (cadr verts))) 2.0)))
+                    (setq p nil)
+                  )
                   (setq p nil)
                 )
               )
