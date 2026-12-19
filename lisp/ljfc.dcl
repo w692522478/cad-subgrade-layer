@@ -80,15 +80,8 @@ ljfc_main : dialog {
             : button { key = "btn_data"; label = "出资料"; width = 14; }
         }
 
-        // ============ 保留的设置入口 ============
-        : row {
-            : button { key = "btn_recognize"; label = "识别/图层设置"; width = 16; }
-            : button { key = "btn_output"; label = "断面/输出设置"; width = 16; }
-            : button { key = "btn_first"; label = "首层填筑设置"; width = 16; }
-            : button { key = "btn_default"; label = "恢复默认"; width = 10; }
-            : button { key = "btn_help"; label = "帮助"; width = 8; }
-            : button { key = "cancel"; label = "取 消"; is_cancel = true; width = 8; }
-        }
+        // 底部提示（与 3.0/3.3 面板一致：无第二排按钮，点右上角 × 或按 ESC 关闭）
+        : text { label = "点右上角 × 关闭面板"; alignment = centered; }
     }
 }
 

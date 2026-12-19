@@ -1,9 +1,10 @@
 ;;; ============================================================
-;;; LJFC.LSP —— 路基横断面分层插件 V8.0（分层工具3.0/3.3 界面复刻版）
+;;; LJFC.LSP —— 路基横断面分层插件 V8.1（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
 ;;; 命令：LJFC 或 DM
 ;;; 界面/操作与「横断面路基分层3.3」一致：
 ;;;   分层线设置 → 数据导出设置 → 画分层线/参照线分层/提取数据/出资料
 ;;;   新增：93区自定义分层（半角逗号分隔 cm 层厚序列）
+;;;   参照线分层（复刻 2.0 视频）：横断面线→原地面线→路中参照点→参照标准分层线→基准点
 ;;; 依赖：同目录 ljfc.dcl
 ;;; ============================================================
 
@@ -1620,23 +1621,13 @@
             (action_tile "btn_ref"      "(ljfc-read-main) (ljfc-cfg-set 'run-mode 1) (done_dialog 1)")
             (action_tile "btn_extract"  "(ljfc-read-main) (ljfc-cfg-set 'run-mode 2) (done_dialog 1)")
             (action_tile "btn_data"     "(ljfc-read-main) (ljfc-cfg-set 'run-mode 3) (done_dialog 7)")
-            (action_tile "btn_output"    "(ljfc-read-main) (done_dialog 2)")
-            (action_tile "btn_recognize" "(ljfc-read-main) (done_dialog 4)")
-            (action_tile "btn_first"     "(ljfc-read-main) (done_dialog 5)")
-            (action_tile "btn_help"      "(done_dialog 3)")
-            (action_tile "btn_default"   "(ljfc-reset-defaults) (done_dialog 6)")
-            (action_tile "cancel" "(done_dialog 0)")
+            ;; 面板无第二排按钮（与 3.0/3.3 视频一致），点右上角 × 或按 ESC 关闭 → start_dialog 返回 0
             (setq ret (start_dialog))
             (cond
               ((= ret 1) (setq ok T  go nil))
-              ((= ret 0) (setq ok nil go nil))
               ((= ret 7) (ljfc-dialog-sub-output dcl) (setq ok T go nil))
-              ((= ret 2) (ljfc-dialog-sub-output dcl))
-              ((= ret 3) (ljfc-dialog-help dcl))
-              ((= ret 4) (ljfc-dialog-sub-recognize dcl))
-              ((= ret 5) (ljfc-dialog-sub-first dcl))
-              ((= ret 6) nil)
-              (t         (setq go nil))
+              ((= ret 0) (setq ok nil go nil))
+              (t         (setq ok nil go nil))
             )
           )
         )
@@ -1750,6 +1741,258 @@
   results
 )
 
+;;; ==================== 参照线分层（复刻「路基分层2.0之参照线分层」流程） ====================
+;;; 视频命令行步骤（逐断面，循环直至退出）：
+;;;   启动提示三条注意事项
+;;;   ① 请选择横断面多段线对象<退出键取消选择>:        —— 设计顶面线
+;;;   ② 请选择原地面多段线对象<退出键取消选择>:        —— 原地面线
+;;;   ③ 请点选设计横断面路中线参照点>                  —— 路中顶标高基准
+;;;   ④ 请选择参照标准分层多段线对象<退出键取消选择>:  —— 已分层的“参照线”对象
+;;;   ⑤ 请点选分层参照标准线基准点>:                   —— 参照线上的路基顶基准点
+;;; 参照线为水平层线首尾相连的折线（梳状多段线）时：读取各顶点标高相对基准点的深度，
+;;; 在目标断面上按相同深度水平分层；参照线不是梳状（如选的是普通顶面线）时：
+;;; 回退按面板层厚参数（93区层厚/自定义96/94/93区/结构层厚）分层。
+
+;;; 启动提示（同视频命令首帧）
+(defun ljfc-print-ref-tips ()
+  (princ "\n  1、原地面、横断面线必须分别为一条完整的多段线且必须相交。")
+  (princ "\n  2、多段线顶点顺序必须为从左向右，否则软件可能出错！")
+  (princ "\n  3. 软件分层后自己检查分层厚度，如有不符的手动修改！")
+)
+
+;;; 命令行选择多段线对象；回车/右键/ESC 返回 nil（取消）
+(defun ljfc-pick-polyline (msg / e ed typ done res)
+  (setq done nil res nil)
+  (while (not done)
+    (setq e (entsel msg))
+    (if (null e)
+      (setq done T res nil)
+      (progn
+        (setq ed (entget (car e))
+              typ (cdr (assoc 0 ed)))
+        (if (member typ '("LWPOLYLINE" "POLYLINE"))
+          (progn (setq done T res (car e)))
+          (princ "\n  所选对象不是多段线，请重新选择。")
+        )
+      )
+    )
+  )
+  res
+)
+
+;;; 多段线上给定 X 处的标高（用于把点选点投影到线上）
+(defun ljfc-y-at-x (verts x / n i a b x1 y1 x2 y2 res lo hi)
+  (setq n (length verts) i 0 res nil)
+  (while (and (< i (1- n)) (null res))
+    (setq a (nth i verts) b (nth (1+ i) verts)
+          x1 (car a) y1 (cadr a) x2 (car b) y2 (cadr b))
+    (setq lo (if (< x1 x2) x1 x2) hi (if (< x1 x2) x2 x1))
+    (if (and (>= x (+ lo -1e-6)) (<= x (+ hi 1e-6)))
+      (if (<= (abs (- x2 x1)) 1e-9)
+        (setq res (if (> y1 y2) y1 y2))
+        (setq res (+ y1 (* (/ (- x x1) (- x2 x1)) (- y2 y1))))
+      )
+    )
+    (setq i (1+ i))
+  )
+  res
+)
+
+;;; 判断是否为“梳状”参照线（水平层线首尾相连）：水平段占比 >= 50% 且至少 2 个层界标高
+(defun ljfc-ref-is-comb (verts / n i a b hcnt lev)
+  (setq n (length verts) i 0 hcnt 0 lev nil)
+  (while (< i (1- n))
+    (setq a (nth i verts) b (nth (1+ i) verts))
+    (if (<= (abs (- (cadr b) (cadr a))) 1e-6) (setq hcnt (1+ hcnt)))
+    (if (null (vl-some '(lambda (y) (< (abs (- y (cadr a))) 1e-6)) lev))
+      (setq lev (cons (cadr a) lev))
+    )
+    (setq i (1+ i))
+  )
+  (and (>= hcnt 2) (>= (length lev) 2) (>= (* hcnt 2) (1- n)))
+)
+
+;;; 提取参照线层界深度：各顶点相对基准点(=base-y)的垂直深度，去重升序
+(defun ljfc-ref-depths (rverts base-y / out v d)
+  (foreach v rverts
+    (setq d (- base-y (cadr v)))
+    (if (> d 1e-6)
+      (if (null (vl-some '(lambda (x) (< (abs (- x d)) 1e-6)) out))
+        (setq out (cons d out))
+      )
+    )
+  )
+  (vl-sort out '<)
+)
+
+;;; 按深度判定分区与颜色：结构层内不画；96→94→93（统一层厚时全为93）
+(defun ljfc-ref-zone (d ytop / z96 z94 struct l96 l94 sum96 sum94 rel c96 c94 c93)
+  (setq struct (if (ljfc-cfg 'struct) (ljfc-cfg 'struct) 0.0)
+        c96 (ljfc-cfg 'c96) c94 (ljfc-cfg 'c94) c93 (ljfc-cfg 'c93))
+  (if (< d (- struct 1e-6))
+    nil
+    (if (= (ljfc-cfg 'uniform) 1)
+      (list 93 c93)
+      (progn
+        (setq l96 (if (= (ljfc-cfg 'custom96) 1)
+                    (ljfc-parse-cm (ljfc-cfg 'c96-list)) (ljfc-parse-thicks (ljfc-cfg 'z96)))
+              l94 (if (= (ljfc-cfg 'custom94) 1)
+                    (ljfc-parse-cm (ljfc-cfg 'c94-list)) (ljfc-parse-thicks (ljfc-cfg 'z94)))
+              sum96 (if l96 (apply '+ l96) 0.0)
+              sum94 (if l94 (apply '+ l94) 0.0)
+              rel (- d struct))
+        (cond
+          ((< rel (- sum96 1e-6)) (list 96 c96))
+          ((< rel (- (+ sum96 sum94) 1e-6)) (list 94 c94))
+          (T (list 93 c93))
+        )
+      )
+    )
+  )
+)
+
+;;; 保存参照线对象：把本次分层线首尾连成一条梳状多段线（供后续“参照标准分层多段线”选用）
+(defun ljfc-save-refpoly (layers lay / pts lyr segs y)
+  (setq pts nil)
+  (foreach lyr layers
+    (setq segs (nth 12 lyr) y (nth 1 lyr))
+    (if segs
+      (foreach seg segs
+        (setq pts (cons (list (car seg) y) pts)
+              pts (cons (list (cadr seg) y) pts))
+      )
+    )
+  )
+  (setq pts (reverse pts))
+  (if (> (length pts) 1)
+    (progn
+      (ljfc-ensure-layer lay 8)
+      (entmakex
+        (append
+          (list '(0 . "LWPOLYLINE") '(100 . "AcDbEntity") (cons 8 lay) '(62 . 8)
+                '(100 . "AcDbPolyline") (cons 90 (length pts)) '(70 . 0))
+          (mapcar '(lambda (p) (cons 10 p)) pts)
+        )
+      )
+    )
+  )
+)
+
+;;; 由参照线深度序列生成层记录（裁剪于 顶面线+地面线 围合区域）
+(defun ljfc-ref-layers (depths ytop merged deduct-polys
+                        / out depth elev zone zs col xs xl xr segs lyr)
+  (foreach depth depths
+    (setq zone (ljfc-ref-zone depth ytop))
+    (if zone
+      (progn
+        (setq elev (- ytop depth)
+              xs (ljfc-horizontal-intersections merged elev))
+        (if (>= (length xs) 2)
+          (progn
+            (setq xl (car xs) xr (last xs))
+            (setq segs (if deduct-polys
+                         (ljfc-cut-segments xl xr elev deduct-polys)
+                         (list (list xl xr))))
+            (if segs
+              (progn
+                (setq zs (car zone) col (cadr zone))
+                (setq lyr (list elev elev nil nil nil nil xl xr xl xr zs col segs))
+                (setq out (cons lyr out))
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  (reverse out)
+)
+
+;;; 参照线分层主流程（按钮「参照线分层」进入）
+(defun ljfc-ref-layering (/ go top-e gnd-e top-v gnd-v cpt base-e ref-v basept
+                           ytop yb merged ys ybot depths layers deduct-polys cnt)
+  (ljfc-print-ref-tips)
+  (princ "\n  参照线分层：横断面线 → 原地面线 → 路中参照点 → 参照标准分层线 → 基准点（逐步点选，回车或右键退出）")
+  (setq go T cnt 0)
+  (while go
+    (setq top-e (ljfc-pick-polyline "\n请选择横断面多段线对象<退出键取消选择>:"))
+    (if (null top-e)
+      (progn (princ "\n  已取消选择。") (setq go nil))
+      (progn
+        (setq top-v (ljfc-get-vertices top-e))
+        (setq gnd-e (ljfc-pick-polyline "请选择原地面多段线对象<退出键取消选择>:"))
+        (if (null gnd-e)
+          (progn (princ "\n  已取消选择。") (setq go nil))
+          (progn
+            (setq gnd-v (ljfc-get-vertices gnd-e))
+            (setq cpt (getpoint "\n请点选设计横断面路中线参照点>"))
+            (if (null cpt)
+              (progn (princ "\n  已取消选择。") (setq go nil))
+              (progn
+                (setq base-e (ljfc-pick-polyline "\n请选择参照标准分层多段线对象<退出键取消选择>:"))
+                (if (null base-e)
+                  (progn (princ "\n  已取消选择。") (setq go nil))
+                  (progn
+                    (setq ref-v (ljfc-get-vertices base-e))
+                    (setq basept (getpoint "\n请点选分层参照标准线基准点>:"))
+                    (if (null basept)
+                      (progn (princ "\n  已取消选择。") (setq go nil))
+                      (progn
+                        ;; 顶面线上的路中参照标高（点选点投影到顶面线）
+                        (setq ytop (ljfc-y-at-x top-v (car cpt)))
+                        (if (null ytop) (setq ytop (cadr cpt)))
+                        ;; 合并断面
+                        (setq merged (ljfc-merge-section top-v gnd-v))
+                        (setq ys (mapcar 'cadr merged)
+                              ybot (apply 'min ys))
+                        (setq deduct-polys
+                          (if (= (ljfc-cfg 'deduct) 1)
+                            (ljfc-get-deduct-polys (ljfc-cfg 'deduct-layer)) nil))
+                        (if (ljfc-ref-is-comb ref-v)
+                          ;; 参照线为分层参照线：按其层界深度分层
+                          (progn
+                            (setq yb (ljfc-y-at-x ref-v (car basept)))
+                            (if (null yb) (setq yb (cadr basept)))
+                            (setq depths (ljfc-ref-depths ref-v yb))
+                            (setq layers (ljfc-ref-layers depths ytop merged deduct-polys))
+                          )
+                          ;; 参照线为普通断面线：回退按面板层厚参数分层
+                          (progn
+                            (princ "\n  [提示] 参照线不是分层线对象，按面板层厚参数分层。")
+                            (setq layers (ljfc-compute-layers merged
+                                          (ljfc-build-bands ytop ybot) deduct-polys))
+                          )
+                        )
+                        (if layers
+                          (progn
+                            (ljfc-ensure-layer (ljfc-cfg 'layer-line) (ljfc-cfg 'c93))
+                            (ljfc-draw-lines layers (ljfc-cfg 'layer-line))
+                            ;; 保存参照线对象：生成梳状参照线供后续断面选用
+                            (if (= (ljfc-cfg 'keepref) 1)
+                              (ljfc-save-refpoly layers "LJFC-REF"))
+                            (setq cnt (1+ cnt))
+                            (princ (strcat "\n  已分层：共 " (itoa (length layers))
+                                           " 层，层线 " (itoa (length layers)) " 条"
+                                           (if (= (ljfc-cfg 'keepref) 1) "；已保存参照线对象(LJFC-REF)" "")))
+                          )
+                          (princ "\n  [提示] 未生成分层线（参照线无有效层界或断面范围不足）。")
+                        )
+                        ;; 继续下一个断面（回车/ESC 退出）
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  (princ (strcat "\n  参照线分层结束：本次完成 " (itoa cnt) " 个断面。"))
+  (princ)
+)
+
 ;;; ==================== 主命令 ====================
 ;;; 「图层为分层线」时统计已画好的分层线对象（提取数据/出资料模式）
 (defun ljfc-report-layer-lines (/ z n cnt)
@@ -1763,10 +2006,13 @@
 )
 
 (defun C:LJFC (/ ss i sec results res total top-layer e export-results)
-  (princ "\n=== 路基横断面分层 V8.0（分层工具3.0/3.3 界面）===")
+  (princ "\n=== 路基横断面分层 V8.1（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
   (if (not (ljfc-dialog))
     (princ "\n  已取消。")
-    (progn
+    (if (= (ljfc-cfg 'run-mode) 1)
+      ;; 参照线分层：按 2.0 视频命令行逐步选择
+      (ljfc-ref-layering)
+      (progn
       (princ (strcat "\n  运行模式: "
         (nth (ljfc-cfg 'run-mode) '("画分层线" "参照线分层" "提取数据" "出资料"))
         "  横向比例 1:" (rtos (ljfc-cfg 'plot-x) 2 2)
@@ -1823,6 +2069,7 @@
           )
         )
       )
+      )
     )
   )
   (princ)
@@ -1831,5 +2078,5 @@
 ;;; DM 快捷键（与 QTools 一致）
 (defun C:DM () (C:LJFC))
 
-(princ "\n路基横断面分层 V8.0 已加载。命令：LJFC 或 DM")
+(princ "\n路基横断面分层 V8.1 已加载。命令：LJFC 或 DM")
 (princ)
