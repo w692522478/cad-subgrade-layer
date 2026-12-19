@@ -1106,8 +1106,12 @@
         rmin (ljfc-num (get_tile "t_rand_min"))
         rmax (ljfc-num (get_tile "t_rand_max"))
   )
+  ;; 不能在对话框回调里用 alert 弹第二个模态框，改为命令行提示
   (if (and (= z96 "") (= z95 "") (= z94 "") (= z93 ""))
-    (progn (alert "请至少填写一个分区的层厚配置！") (setq z93 "0.3"))
+    (progn
+      (princ "\n  [提示] 未填写分区层厚，93区已按默认 0.3m 处理。")
+      (setq z93 "0.3")
+    )
   )
   (ljfc-cfg-set 'mode mode)
   (ljfc-cfg-set 'z96 z96)

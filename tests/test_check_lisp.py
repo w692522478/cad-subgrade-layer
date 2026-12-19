@@ -42,6 +42,39 @@ class TestDialogInteractionGuard(unittest.TestCase):
 )'''
         self.assertEqual(check_dialog_interaction(code), 0)
 
+    def test_alert_in_callback_chain_is_rejected(self):
+        """alert 在回调链里弹第二个模态框，必须报错"""
+        code = '''(defun ljfc-read-main ()
+  (alert "层数不足")
+)
+(action_tile "accept" "(ljfc-read-main) (done_dialog 1)")'''
+        self.assertGreater(check_dialog_interaction(code), 0)
+
+    def test_deep_chain_entsel_is_rejected(self):
+        """递归传递闭包：回调→A→B→C 三层，C 含 entsel 也必须报错"""
+        code = '''(defun ljfc-a () (ljfc-b))
+(defun ljfc-b () (ljfc-c))
+(defun ljfc-c () (entsel))
+(action_tile "btn" "(ljfc-a)")'''
+        self.assertGreater(check_dialog_interaction(code), 0)
+
+    def test_programmatic_ssget_is_allowed(self):
+        """程序化 ssget "X" / "C" 不提示用户，不得误报"""
+        code = '''(defun ljfc-scan ()
+  (ssget "X" '((0 . "LWPOLYLINE")))
+  (ssget "C" '(0 0 0) '(10 10 0))
+)
+(action_tile "btn" "(ljfc-scan)")'''
+        self.assertEqual(check_dialog_interaction(code), 0)
+
+    def test_interactive_ssget_is_rejected(self):
+        """交互式 ssget（无参数/过滤表）提示用户选对象，必须报错"""
+        code = '''(defun ljfc-pick ()
+  (ssget '((0 . "LWPOLYLINE")))
+)
+(action_tile "btn" "(ljfc-pick)")'''
+        self.assertGreater(check_dialog_interaction(code), 0)
+
     def test_real_source_passes(self):
         """真实源码必须通过"""
         with open(os.path.join(ROOT, "lisp", "ljfc.lsp"), encoding="utf-8") as f:

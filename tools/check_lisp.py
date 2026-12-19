@@ -28,6 +28,9 @@ def strip_comments_and_strings(text: str):
                 continue
             if c == '"':
                 strings.append(''.join(cur))
+                # 保留空引号占位，避免 (ssget "X" ...) 被剥离成 (ssget ...)
+                # 导致程序化选择被误判为交互式
+                out.append('""')
                 in_str = False
                 cur = []
             i += 1
@@ -109,16 +112,21 @@ def check_dcl_keys(lsp_text: str, dcl_text: str, clean: str) -> int:
 
 
 def check_dialog_interaction(lsp_text: str) -> int:
-    """防止在模态对话框回调里调用命令行交互函数。
+    """防止在模态对话框回调里调用命令行交互函数或弹出模态框。
 
     AutoCAD 在 start_dialog 期间会忽略 entsel/ssget/getfiled 等函数，
-    表现为「按钮点了没反应」。检查范围包括 action_tile 回调字符串本身，
-    以及回调所调用函数的函数体（间接调用同样致命）。
+    表现为「按钮点了没反应」；alert 则会叠加第二个模态框打断流程。
+    检查范围：action_tile 回调字符串本身 + 回调调用链上的所有函数
+    （递归传递闭包，捕获多层间接调用）。
+
+    ssget 判定：无参数或带过滤表 = 交互式（禁用）；
+    ssget "X" / "C" / "CP" / "F" / "W" 等带模式字符串 = 程序化选择（安全）。
     """
     errs = 0
-    interactive = ("entsel", "ssget", "getfiled", "getpoint", "getstring",
-                   "getreal", "getint", "getkword", "getangle", "getdist",
-                   "getcorner", "getorient")
+    # 无条件禁用的命令行交互函数 / 模态弹窗
+    forbidden = ("entsel", "getfiled", "getpoint", "getstring", "getreal",
+                 "getint", "getkword", "getangle", "getdist", "getcorner",
+                 "getorient", "alert")
 
     # 1. 建立 defun 函数体索引（顶格 (defun 开始）
     lines = lsp_text.split("\n")
@@ -135,7 +143,16 @@ def check_dialog_interaction(lsp_text: str) -> int:
     callbacks = re.findall(r'action_tile\s+"[^"]*"\s+"((?:[^"\\]|\\.)*)"', lsp_text)
 
     def bad_fns(code: str):
-        return [f for f in interactive if re.search(r'\(\s*' + f + r'\b', code, re.I)]
+        bad = [f for f in forbidden if re.search(r'\(\s*' + f + r'\b', code, re.I)]
+        # ssget：交互式形式（无参数 / 过滤表，含 ' 前缀）禁用；程序化模式字符串放行
+        if re.search(r'\(\s*ssget\s*\)', code, re.I) or \
+           re.search(r'\(\s*ssget\s+\'?\s*\(', code, re.I):
+            bad.append("ssget(交互式)")
+        return bad
+
+    def called_fns(code: str):
+        # 函数名后可能是空格或无参调用的直接右括号
+        return re.findall(r'\(([A-Za-z][\w:*\-]*)(?=[\s\)])', code)
 
     for cb in callbacks:
         # 直接调用
@@ -143,16 +160,27 @@ def check_dialog_interaction(lsp_text: str) -> int:
         if direct:
             print(f"[FAIL] action_tile 回调直接调用交互函数 {direct}: {cb[:70]}")
             errs += 1
-        # 间接调用：回调调用的函数体内含交互函数
-        for fn in re.findall(r'\(([A-Za-z][\w:*\-]*)\s', cb):
-            body = bodies.get(fn, "")
+        # 递归传递闭包：沿回调调用链向下追踪所有函数
+        visited = set()
+        stack = [fn for fn in called_fns(cb) if fn in bodies]
+        while stack:
+            fn = stack.pop()
+            if fn in visited:
+                continue
+            visited.add(fn)
+            body = bodies[fn]
             bad = bad_fns(body)
             if bad:
-                print(f"[FAIL] action_tile 回调调用 {fn}，其函数体内含交互函数 {bad}")
+                print(f"[FAIL] action_tile 回调链上的 {fn} 含交互函数 {bad}")
                 errs += 1
+            # 继续向下追踪该函数调用的函数
+            for sub in called_fns(body):
+                if sub in bodies and sub not in visited:
+                    stack.append(sub)
 
     if errs == 0:
-        print(f"[OK] 对话框回调无交互函数（检查 {len(callbacks)} 个 action_tile）")
+        print(f"[OK] 对话框回调链无交互函数（检查 {len(callbacks)} 个 action_tile，"
+              f"递归 {len(bodies)} 个函数定义）")
     return errs
 
 
