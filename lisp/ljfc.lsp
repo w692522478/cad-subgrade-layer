@@ -1,34 +1,59 @@
 ;;; ============================================================
-;;; LJFC.LSP —— 路基分层插件（AutoCAD / 中望 / 浩辰 通用）
-;;; 操作步骤与 qtools「路基分层」一致：
-;;;   拾取区顶线 → 设分层参数 → 绘制分层线 → 自动标注 → 提取分层数据
-;;; 命令：LJFC
+;;; LJFC.LSP —— 路基分层插件 V4.0（QTOOLS 操作复刻版）
+;;; 命令：LJFC 或 DM
+;;; 操作流程与 QTools.路基分层一致：
+;;;   框选断面 → 分区层厚设置 → 绘制分层线 → 自动标注 → 导出成果表
 ;;; 依赖：同目录 ljfc.dcl
 ;;; ============================================================
 
 (vl-load-com)
 
-;;; ---------- 全局配置（对话框回填） ----------
+;;; ---------- 全局配置 ----------
 (setq *ljfc-cfg*
   (list
-    (cons 'thick   0.3)
-    (cons 'station "K0+000")
-    (cons 'prefix  "第")
-    (cons 'suffix  "层")
-    (cons 'auto-center 1)
-    (cons 'center-x 0.0)
-    (cons 'pos-left 1)
-    (cons 'pos-mid  1)
-    (cons 'pos-right 1)
-    (cons 'pos-node 0)
-    (cons 'do-draw  1)
-    (cons 'do-annotate 1)
-    (cons 'do-export 1)
-    (cons 'out-path "")
-    (cons 'layer-line "LJFC-LINE")
-    (cons 'layer-text "LJFC-TEXT")
+    (cons 'mode         1)
+    (cons 'z96          "0.2+0.2+0.2+0.2")
+    (cons 'z95          "")
+    (cons 'z94          "0.25+0.25+0.25")
+    (cons 'z93          "0.3")
+    (cons 'c96          1)
+    (cons 'c95          6)
+    (cons 'c94          2)
+    (cons 'c93          3)
+    (cons 'align        1)
+    (cons 'text-color   4)
+    (cons 'scale-x      1000.0)
+    (cons 'scale-y      1000.0)
+    (cons 'dec-off      3)
+    (cons 'dec-elev     3)
+    (cons 'start-layer  1)
+    (cons 'sta-start    0.0)
+    (cons 'dec-coord    3)
+    (cons 'dec-area     3)
+    (cons 'do-range     0)
+    (cons 'do-coord     0)
+    (cons 'do-area      0)
+    (cons 'append       0)
+    (cons 'midang       1)
+    (cons 'nozero       1)
+    (cons 'station      "K0+000")
+    (cons 'step         20.0)
+    (cons 'outdir       "")
+    (cons 'layer-line   "LJFC-LINE")
+    (cons 'layer-text   "LJFC-TEXT")
+    (cons 'text-h       0.3)
+    (cons 'do-draw      1)
+    (cons 'do-annotate  1)
+    (cons 'do-export    1)
   )
 )
+
+;;; 文字对正表：(水平72, 垂直73)
+;;; 0左上 1中上 2右上 3左中 4中心 5右中 6左下 7中下 8右下
+(setq *ljfc-align* '((0 3) (1 3) (2 3) (0 2) (1 2) (2 2) (0 1) (1 1) (2 1)))
+(setq *ljfc-align-label*
+  '("1.左上" "2.中上" "3.右上" "4.左中" "5.中心"
+    "6.右中" "7.左下" "8.中下" "9.右下"))
 
 (defun ljfc-cfg (key) (cdr (assoc key *ljfc-cfg*)))
 (defun ljfc-cfg-set (key val)
@@ -39,7 +64,6 @@
 (defun ljfc-abs (x) (if (< x 0) (- x) x))
 
 (defun ljfc-num (str / v)
-  ;; 字符串转实数，失败返回 nil
   (if (and str (/= str ""))
     (progn
       (setq v (distof str 2))
@@ -49,18 +73,58 @@
   )
 )
 
-(defun ljfc-fmt (x n / f)
-  ;; 保留 n 位小数的字符串
-  (setq f (strcat "%." (itoa n) "f"))
-  (rtos x 2 n)
+(defun ljfc-int (str dflt / v)
+  (if (and str (/= str ""))
+    (progn (setq v (atoi str)) (if (/= v 0) v (if (= (substr str 1 1) "0") 0 dflt)))
+    dflt
+  )
 )
 
-(defun ljfc-trim (s)
-  (vl-string-trim " \t\r\n" s)
+(defun ljfc-trim (s) (vl-string-trim " \t\r\n" s))
+
+;;; 小数格式化：pad=1 补零，pad=0 去尾零
+(defun ljfc-fmt (x n pad / s lastch)
+  (setq s (rtos x 2 n))
+  (if (= pad 0)
+    (progn
+      (while (and (> (strlen s) 0) (= (substr s (strlen s) 1) "0"))
+        (setq s (substr s 1 (1- (strlen s))))
+      )
+      (if (> (strlen s) 0)
+        (if (= (substr s (strlen s) 1) ".")
+          (setq s (substr s 1 (1- (strlen s))))
+        )
+      )
+      (if (or (= s "") (= s "-")) (setq s "0"))
+    )
+  )
+  s
 )
 
-;;; ---------- 多段线顶点提取 ----------
-;;; 用 ActiveX Coordinates 读取，兼容 LWPOLYLINE(2D) 与 POLYLINE(3D)
+;;; 图面→实际换算因子：1000 表示图面 mm 制，1 单位 = 1 米
+(defun ljfc-scale-factor (ratio)
+  (if (and ratio (> ratio 1e-9)) (/ ratio 1000.0) 1.0)
+)
+
+;;; 解析层厚组合串 "0.2+0.3+0.25" -> (0.2 0.3 0.25)
+(defun ljfc-parse-thicks (s / out cur i ch)
+  (setq out nil cur "" i 1)
+  (while (<= i (strlen s))
+    (setq ch (substr s i 1))
+    (if (= ch "+")
+      (progn
+        (if (/= cur "") (setq out (cons (atof cur) out)))
+        (setq cur "")
+      )
+      (setq cur (strcat cur ch))
+    )
+    (setq i (1+ i))
+  )
+  (if (/= cur "") (setq out (cons (atof cur) out)))
+  (reverse (vl-remove-if '(lambda (x) (<= x 1e-9)) out))
+)
+
+;;; ---------- 多段线顶点提取（ActiveX，兼容 LWPOLYLINE/POLYLINE） ----------
 (defun ljfc-get-vertices (ename / obj typ coords flat verts i step)
   (setq typ (cdr (assoc 0 (entget ename))))
   (if (not (member typ '("LWPOLYLINE" "POLYLINE")))
@@ -70,12 +134,10 @@
             flat (vlax-safearray->list
                    (vlax-variant-value (vlax-get-property obj 'Coordinates)))
             step (if (= typ "LWPOLYLINE") 2 3)
-            verts nil
-            i 0
+            verts nil i 0
       )
       (while (< (+ i step) (length flat))
-        (setq verts (cons
-          (list (nth i flat) (nth (1+ i) flat)) verts))
+        (setq verts (cons (list (nth i flat) (nth (1+ i) flat)) verts))
         (setq i (+ i step))
       )
       (setq verts (reverse verts))
@@ -84,25 +146,19 @@
   verts
 )
 
-;;; ---------- 水平线求交（等价 Python horizontal_intersections） ----------
+;;; ---------- 水平线求交（已验证算法） ----------
 (defun ljfc-horizontal-intersections (verts y / xs n i a b x1 y1 x2 y2 lo hi tparam eps)
   (setq xs nil n (length verts) eps 1e-9 i 0)
   (while (< i (1- n))
-    (setq a (nth i verts)
-          b (nth (1+ i) verts)
-          x1 (car a) y1 (cadr a)
-          x2 (car b) y2 (cadr b)
+    (setq a (nth i verts) b (nth (1+ i) verts)
+          x1 (car a) y1 (cadr a) x2 (car b) y2 (cadr b)
     )
     (if (<= (ljfc-abs (- y2 y1)) eps)
-      ;; 水平段
       (if (<= (ljfc-abs (- y y1)) eps)
         (setq xs (cons x1 xs) xs (cons x2 xs))
       )
-      ;; 一般段：y 落在 [lo-eps, hi+eps] 内即求交（含端点，兼容地面线高程）
       (progn
-        (setq lo (if (< y1 y2) y1 y2)
-              hi (if (< y1 y2) y2 y1)
-        )
+        (setq lo (if (< y1 y2) y1 y2) hi (if (< y1 y2) y2 y1))
         (if (and (>= y (- lo eps)) (<= y (+ hi eps)))
           (progn
             (setq tparam (/ (- y y1) (- y2 y1)))
@@ -113,7 +169,6 @@
     )
     (setq i (1+ i))
   )
-  ;; 去重排序
   (ljfc-dedup-sort xs eps)
 )
 
@@ -127,30 +182,76 @@
   (reverse out)
 )
 
-;;; ---------- 分层高程带（等价 Python layer_thicknesses） ----------
-(defun ljfc-layer-bands (y-top y-bot t / bands y bottom eps)
-  (setq bands nil y y-top eps 1e-9)
-  (while (> y (+ y-bot eps))
-    (setq bottom (- y t))
-    (if (< bottom y-bot) (setq bottom y-bot))
-    (setq bands (cons (list y bottom) bands))
-    (setq y bottom)
-    (if (<= bottom (+ y-bot eps)) (setq y y-bot))
+;;; ---------- 分区层带构建：自上而下 96→95→94→93 ----------
+;;; 每条带：(顶高程 底高程 层厚 区号 颜色号)
+(defun ljfc-build-bands (y-top y-bot / bands y t96 t95 t94 t93 c96 c95 c94 c93
+                         l96 l95 l94 seq thick d z)
+  (setq y y-top bands nil
+        t96 (ljfc-cfg 'z96) t95 (ljfc-cfg 'z95)
+        t94 (ljfc-cfg 'z94) t93 (ljfc-cfg 'z93)
+        c96 (ljfc-cfg 'c96) c95 (ljfc-cfg 'c95)
+        c94 (ljfc-cfg 'c94) c93 (ljfc-cfg 'c93)
+        l96 (ljfc-parse-thicks t96)
+        l95 (ljfc-parse-thicks t95)
+        l94 (ljfc-parse-thicks t94)
   )
-  ;; bands 自下往上累积，反转成自上往下
+  ;; 96 区
+  (if l96
+    (progn
+      (setq seq l96)
+      (while (and seq (> (- y y-bot) 1e-9))
+        (setq thick (car seq))
+        (if (> thick (- y y-bot)) (setq thick (- y y-bot)))
+        (setq bands (cons (list y (- y thick) thick 96 c96) bands))
+        (setq y (- y thick) seq (cdr seq))
+      )
+    )
+  )
+  ;; 95 区
+  (if l95
+    (progn
+      (setq seq l95)
+      (while (and seq (> (- y y-bot) 1e-9))
+        (setq thick (car seq))
+        (if (> thick (- y y-bot)) (setq thick (- y y-bot)))
+        (setq bands (cons (list y (- y thick) thick 95 c95) bands))
+        (setq y (- y thick) seq (cdr seq))
+      )
+    )
+  )
+  ;; 94 区
+  (if l94
+    (progn
+      (setq seq l94)
+      (while (and seq (> (- y y-bot) 1e-9))
+        (setq thick (car seq))
+        (if (> thick (- y y-bot)) (setq thick (- y y-bot)))
+        (setq bands (cons (list y (- y thick) thick 94 c94) bands))
+        (setq y (- y thick) seq (cdr seq))
+      )
+    )
+  )
+  ;; 93 区：固定层厚重复至地面线
+  (setq thick (car (ljfc-parse-thicks t93)))
+  (if (null thick) (setq thick 0.3))
+  (while (> (- y y-bot) 1e-9)
+    (setq d (if (> thick (- y y-bot)) (- y y-bot) thick))
+    (setq bands (cons (list y (- y d) d 93 c93) bands))
+    (setq y (- y d))
+  )
   (reverse bands)
 )
 
-;;; ---------- 核心：计算分层数据 ----------
-;;; 返回层表：每层为 (顶层高 底层高 层厚 顶宽 底宽 面积 底左X 底右X)
-(defun ljfc-compute-layers (verts thick y-top y-bot center-x / bands band
-                             etop ebot top-xs bot-xs xl-top xr-top xl-bot xr-bot
-                             w-top w-bot area result)
-  (setq bands (ljfc-layer-bands y-top y-bot thick)
-        result nil
-  )
+;;; ---------- 核心：按分区带计算各层数据 ----------
+;;; 层记录：顶高 底高 层厚 顶宽 底宽 面积 底左X 底右X 顶左X 顶右X 区号 颜色号
+(defun ljfc-compute-layers (verts bands / result band etop ebot thick zone color
+                             top-xs bot-xs xl-top xr-top xl-bot xr-bot
+                             w-top w-bot area)
+  (setq result nil)
   (foreach band bands
-    (setq etop (car band) ebot (cadr band))
+    (setq etop (nth 0 band) ebot (nth 1 band) thick (nth 2 band)
+          zone (nth 3 band) color (nth 4 band)
+    )
     (setq top-xs (ljfc-horizontal-intersections verts etop)
           bot-xs (ljfc-horizontal-intersections verts ebot)
     )
@@ -163,7 +264,8 @@
               area   (* (/ (+ w-top w-bot) 2.0) (- etop ebot))
         )
         (setq result (cons
-          (list etop ebot (- etop ebot) w-top w-bot area xl-bot xr-bot xl-top xr-top)
+          (list etop ebot (- etop ebot) w-top w-bot area
+                xl-bot xr-bot xl-top xr-top zone color)
           result))
       )
     )
@@ -171,27 +273,36 @@
   (reverse result)
 )
 
+;;; ---------- 层号编排：自下而上，93区底层 = start-layer ----------
+(defun ljfc-number-layers (layers start / n i out L)
+  (setq n (length layers) i 0 out nil)
+  (foreach L layers
+    (setq out (cons (append L (list (+ start (- n 1 i)))) out))
+    (setq i (1+ i))
+  )
+  (reverse out)
+)
+
 ;;; ---------- 图层工具 ----------
 (defun ljfc-ensure-layer (lay col / lt)
   (if (null (tblsearch "LAYER" lay))
-    (progn
-      (setq lt (entmakex
-        (list '(0 . "LAYER") '(100 . "AcDbSymbolTableRecord")
-              '(100 . "AcDbLayerTableRecord") (cons 2 lay)
-              '(70 . 0) (cons 62 col) '(6 . "CONTINUOUS"))
-      ))
+    (entmakex
+      (list '(0 . "LAYER") '(100 . "AcDbSymbolTableRecord")
+            '(100 . "AcDbLayerTableRecord") (cons 2 lay)
+            '(70 . 0) (cons 62 col) '(6 . "CONTINUOUS"))
     )
   )
   lay
 )
 
-;;; ---------- 绘制分层线 ----------
-(defun ljfc-draw-lines (layers lay)
+;;; ---------- 绘制分层线（按区颜色） ----------
+(defun ljfc-draw-lines (layers lay / lyr)
   (foreach lyr layers
     (entmakex
       (list
         '(0 . "LINE")
         (cons 8 lay)
+        (cons 62 (nth 11 lyr))
         (list 10 (nth 6 lyr) (nth 1 lyr) 0.0)
         (list 11 (nth 7 lyr) (nth 1 lyr) 0.0)
       )
@@ -199,288 +310,606 @@
   )
 )
 
-;;; ---------- 标注（每层在指定位置写文字） ----------
-(defun ljfc-add-text (str x y h lay)
+;;; ---------- 绘制填筑范围线 ----------
+(defun ljfc-draw-range (verts lay / p rest)
+  (if (>= (length verts) 2)
+    (progn
+      (entmakex
+        (append
+          (list '(0 . "LWPOLYLINE") (cons 100 "AcDbEntity") (cons 8 lay)
+                '(100 . "AcDbPolyline") (cons 90 (length verts)) (cons 70 1))
+          (mapcar '(lambda (p) (cons 10 (list (car p) (cadr p)))) verts)
+        )
+      )
+    )
+  )
+)
+
+;;; ---------- 参数化文字 ----------
+(defun ljfc-add-text (str x y h lay color align / ha va ap)
+  (setq ap (nth align *ljfc-align*)
+        ha (car ap) va (cadr ap))
   (entmakex
     (list
       '(0 . "TEXT")
       (cons 8 lay)
+      (cons 62 color)
       (cons 10 (list x y 0.0))
+      (cons 11 (list x y 0.0))
       (cons 40 h)
       (cons 1 str)
       (cons 7 "Standard")
+      (cons 72 ha)
+      (cons 73 va)
       (cons 50 0.0)
     )
   )
 )
 
-(defun ljfc-annotate (layers lay t-station prefix suffix center-x / idx lyr
-                      etop ebot area xl xr tx str)
-  (setq idx 1)
+;;; ---------- 自动标注 ----------
+(defun ljfc-annotate (layers lay station / lyr idx etop ebot area tx str
+                      pad dec-e dec-a text-color text-h align zone)
+  (setq idx 1
+        pad (ljfc-cfg 'nozero)
+        dec-e (ljfc-cfg 'dec-elev)
+        dec-a (ljfc-cfg 'dec-area)
+        text-color (ljfc-cfg 'text-color)
+        text-h (ljfc-cfg 'text-h)
+        align (ljfc-cfg 'align)
+  )
   (foreach lyr layers
     (setq etop (nth 0 lyr) ebot (nth 1 lyr) area (nth 5 lyr)
-          xl (nth 6 lyr) xr (nth 7 lyr)
-          tx (/ (+ xl xr) 2.0)
-          str (strcat t-station " " prefix (itoa idx) suffix
-                      " h=" (ljfc-fmt (- etop ebot) 2)
-                      " H=" (ljfc-fmt ebot 2)
-                      " A=" (ljfc-fmt area 2))
+          zone (nth 10 lyr)
+          tx (/ (+ (nth 6 lyr) (nth 7 lyr)) 2.0)
+          str (strcat
+                (itoa zone) "区-" (itoa (nth 12 lyr)) "层"
+                " H=" (ljfc-fmt ebot dec-e pad)
+                " A=" (ljfc-fmt area dec-a pad)
+              )
     )
-    (ljfc-add-text str tx (+ ebot 0.1) 0.25 lay)
+    (ljfc-add-text str tx (+ ebot (* text-h 0.4)) text-h lay text-color align)
     (setq idx (1+ idx))
   )
 )
 
-;;; ---------- 提取点数据（等价 Python compute_layers.points） ----------
-(defun ljfc-extract-points (lyr verts center-x pos-flags / ebot xl xr pts v)
+;;; ---------- 提取点（左/中/右/交点/节点） ----------
+(defun ljfc-extract-points (lyr verts center-x with-node / ebot xl xr pts p)
   (setq ebot (nth 1 lyr) xl (nth 6 lyr) xr (nth 7 lyr) pts nil)
-  (if (= (car pos-flags) 1)
-    (setq pts (cons (list "左" xl xl ebot) pts))
-  )
-  (if (= (cadr pos-flags) 1)
-    (setq pts (cons (list "中" center-x center-x ebot) pts))
-  )
-  (if (= (caddr pos-flags) 1)
-    (setq pts (cons (list "右" xr xr ebot) pts))
-  )
-  ;; 节点（区顶线顶点落在底高程上的）
-  (if (= (cadddr pos-flags) 1)
-    (progn
-      (setq v verts)
-      (foreach p v
-        (if (<= (ljfc-abs (- (cadr p) ebot)) 1e-9)
-          (setq pts (cons (list "节点" (car p) (car p) ebot) pts))
-        )
+  (setq pts (list
+    (list "左" xl ebot)
+    (list "中" center-x ebot)
+    (list "右" xr ebot)
+  ))
+  (if (= with-node 1)
+    (foreach p verts
+      (if (<= (ljfc-abs (- (cadr p) ebot)) 1e-9)
+        (setq pts (cons (list "节点" (car p) ebot) pts))
       )
     )
   )
   (reverse pts)
 )
 
-;;; ---------- CSV 导出 ----------
-(defun ljfc-export-csv (layers verts center-x / path station prefix suffix
-                        pos-flags fp idx lyr pts p row)
-  (setq path (ljfc-cfg 'out-path)
-        station (ljfc-cfg 'station)
-        prefix (ljfc-cfg 'prefix)
-        suffix (ljfc-cfg 'suffix)
-        pos-flags (list (ljfc-cfg 'pos-left) (ljfc-cfg 'pos-mid)
-                        (ljfc-cfg 'pos-right) (ljfc-cfg 'pos-node))
-        idx 1
+;;; ---------- 桩号识别：断面附近文字含 K...+... ----------
+(defun ljfc-find-station (verts / xs ys xmin xmax ymin ymax ss i e txt found)
+  (setq xs (mapcar 'car verts) ys (mapcar 'cadr verts)
+        xmin (apply 'min xs) xmax (apply 'max xs)
+        ymin (apply 'min ys) ymax (apply 'max ys)
+        found nil
   )
-  (if (or (null path) (= path ""))
-    (setq path (strcat (getvar "DWGPREFIX") "ljfc_data.csv"))
+  (setq ss (ssget "C"
+    (list (- xmin 5.0) (- ymax 0.5) 0.0)
+    (list (+ xmax 5.0) (+ ymax 15.0) 0.0)
+    '((0 . "TEXT,MTEXT"))
+  ))
+  (if ss
+    (progn
+      (setq i 0)
+      (while (and (< i (sslength ss)) (null found))
+        (setq e (ssname ss i)
+              txt (cdr (assoc 1 (entget e)))
+        )
+        (if (and txt (vl-string-search "+" txt))
+          (if (vl-string-search "K" (strcase txt))
+            (setq found (ljfc-trim txt))
+          )
+        )
+        (setq i (1+ i))
+      )
+    )
   )
-  (setq fp (open path "w"))
+  found
+)
+
+;;; ---------- 桩号递增 ----------
+(defun ljfc-next-station (sta step / up idx kpart mpart km m s)
+  (setq up (vl-string->list (strcase sta)))
+  (setq idx (vl-position 43 up)) ; "+" ascii 43
+  (if idx
+    (progn
+      (setq kpart (substr sta 1 idx)
+            mpart (substr sta (+ idx 2))
+            km (ljfc-num (vl-string-subst "" "K" (strcase kpart)))
+            m (ljfc-num mpart)
+      )
+      (if (null km) (setq km 0.0))
+      (if (null m) (setq m 0.0))
+      (setq m (+ m step))
+      (if (>= m 1000.0) (progn (setq km (+ km (fix (/ m 1000.0)))) (setq m (rem m 1000.0))))
+      (strcat "K" (itoa (fix km)) "+" (ljfc-fmt m 3 1))
+    )
+    sta
+  )
+)
+
+;;; ---------- 中桩 X：路床顶顶点 X 均值 ----------
+(defun ljfc-center-x (verts / ys ytop topxs)
+  (setq ys (mapcar 'cadr verts)
+        ytop (apply 'max ys)
+        topxs (mapcar 'car
+          (vl-remove-if-not
+            '(lambda (p) (<= (ljfc-abs (- (cadr p) ytop)) 1e-9)) verts))
+  )
+  (if topxs (/ (apply '+ topxs) (length topxs)) 0.0)
+)
+
+;;; ---------- 成果表导出 ----------
+(defun ljfc-open-csv (path append / fp)
+  (if append
+    (setq fp (open path "a"))
+    (setq fp (open path "w"))
+  )
+  fp
+)
+
+(defun ljfc-write-line (fp vals / s v first)
+  (setq s "" first T)
+  (foreach v vals
+    (if first (setq first nil) (setq s (strcat s ",")))
+    (setq s (strcat s (if (= (type v) 'STR) v (vl-prin1-to-string v))))
+  )
+  (write-line s fp)
+)
+
+(defun ljfc-export-all (results / dir prefix fp i res sta layers verts cx lyr pts
+                        pad dec-o dec-e dec-c dec-a f ys factor)
+  (setq dir (ljfc-cfg 'outdir))
+  (if (or (null dir) (= dir "")) (setq dir (getvar "DWGPREFIX")))
+  (if (/= (substr dir (strlen dir) 1) "\\")
+    (if (/= (substr dir (strlen dir) 1) "/") (setq dir (strcat dir "\\")))
+  )
+  (setq pad (ljfc-cfg 'nozero)
+        dec-o (ljfc-cfg 'dec-off)
+        dec-e (ljfc-cfg 'dec-elev)
+        dec-c (ljfc-cfg 'dec-coord)
+        dec-a (ljfc-cfg 'dec-area)
+        f (ljfc-cfg 'append)
+        factor (ljfc-scale-factor (ljfc-cfg 'scale-x))
+        prefix (strcat dir "ljfc_")
+  )
+
+  ;; 1. 分层汇总表
+  (setq fp (ljfc-open-csv (strcat prefix "分层汇总表.csv") f))
   (if fp
     (progn
-      (write-line "桩号,填筑层名称,层厚,偏距,高程,层面积,X坐标,Y坐标,提取位置" fp)
-      (foreach lyr layers
-        (setq pts (ljfc-extract-points lyr verts center-x pos-flags))
-        (foreach p pts
-          (setq row
-            (strcat
-              station ","
-              prefix (itoa idx) suffix ","
-              (ljfc-fmt (nth 2 lyr) 4) ","
-              (ljfc-fmt (- (cadr p) center-x) 4) ","
-              (ljfc-fmt (cadddr p) 4) ","
-              (ljfc-fmt (nth 5 lyr) 4) ","
-              (ljfc-fmt (caddr p) 4) ","
-              (ljfc-fmt (cadddr p) 4) ","
-              (car p)
+      (if (= f 0)
+        (ljfc-write-line fp '("桩号" "区" "层号" "层厚" "顶高程" "底高程" "顶宽" "底宽" "面积"))
+      )
+      (foreach res results
+        (setq sta (car res) layers (cadr res))
+        (foreach lyr layers
+          (ljfc-write-line fp
+            (list sta
+              (strcat (itoa (nth 10 lyr)) "区")
+              (itoa (nth 12 lyr))
+              (ljfc-fmt (nth 2 lyr) dec-e pad)
+              (ljfc-fmt (nth 0 lyr) dec-e pad)
+              (ljfc-fmt (nth 1 lyr) dec-e pad)
+              (ljfc-fmt (nth 3 lyr) dec-o pad)
+              (ljfc-fmt (nth 4 lyr) dec-o pad)
+              (ljfc-fmt (nth 5 lyr) dec-a pad)
             )
           )
-          (write-line row fp)
         )
-        (setq idx (1+ idx))
       )
       (close fp)
-      (princ (strcat "\n  数据已导出: " path))
     )
-    (princ (strcat "\n  [警告] 无法写入文件: " path))
   )
+
+  ;; 2. 节点明细表
+  (setq fp (ljfc-open-csv (strcat prefix "节点明细表.csv") f))
+  (if fp
+    (progn
+      (if (= f 0)
+        (ljfc-write-line fp '("桩号" "层号" "位置" "偏距" "高程" "X坐标" "Y坐标"))
+      )
+      (foreach res results
+        (setq sta (car res) layers (cadr res) verts (caddr res) cx (cadddr res))
+        (foreach lyr layers
+          (setq pts (ljfc-extract-points lyr verts cx
+                      (if (= (ljfc-cfg 'mode) 2) 1 0)))
+          (foreach p pts
+            (ljfc-write-line fp
+              (list sta
+                (itoa (nth 12 lyr))
+                (car p)
+                (ljfc-fmt (- (cadr p) cx) dec-o pad)
+                (ljfc-fmt (caddr p) dec-e pad)
+                (ljfc-fmt (* (cadr p) factor) dec-c pad)
+                (ljfc-fmt (* (caddr p) factor) dec-c pad)
+              )
+            )
+          )
+        )
+      )
+      (close fp)
+    )
+  )
+
+  ;; 3. 按层填筑台账
+  (setq fp (ljfc-open-csv (strcat prefix "按层填筑台账.csv") f))
+  (if fp
+    (progn
+      (if (= f 0)
+        (ljfc-write-line fp '("层号" "桩号" "区" "层顶高程" "层底高程" "层厚" "层面积"))
+      )
+      (foreach res results
+        (setq sta (car res) layers (cadr res))
+        (foreach lyr layers
+          (ljfc-write-line fp
+            (list (itoa (nth 12 lyr)) sta (strcat (itoa (nth 10 lyr)) "区")
+              (ljfc-fmt (nth 0 lyr) dec-e pad)
+              (ljfc-fmt (nth 1 lyr) dec-e pad)
+              (ljfc-fmt (nth 2 lyr) dec-e pad)
+              (ljfc-fmt (nth 5 lyr) dec-a pad)
+            )
+          )
+        )
+      )
+      (close fp)
+    )
+  )
+
+  ;; 4. 分层标高参照表
+  (setq fp (ljfc-open-csv (strcat prefix "分层标高参照表.csv") f))
+  (if fp
+    (progn
+      (if (= f 0)
+        (ljfc-write-line fp '("桩号" "层号" "区" "层顶高程" "层底高程" "累计面积"))
+      )
+      (foreach res results
+        (setq sta (car res) layers (cadr res))
+        (foreach lyr layers
+          (ljfc-write-line fp
+            (list sta (itoa (nth 12 lyr)) (strcat (itoa (nth 10 lyr)) "区")
+              (ljfc-fmt (nth 0 lyr) dec-e pad)
+              (ljfc-fmt (nth 1 lyr) dec-e pad)
+              (ljfc-fmt (nth 5 lyr) dec-a pad)
+            )
+          )
+        )
+      )
+      (close fp)
+    )
+  )
+
+  ;; 5. 识别诊断表
+  (setq fp (ljfc-open-csv (strcat prefix "识别诊断表.csv") f))
+  (if fp
+    (progn
+      (if (= f 0)
+        (ljfc-write-line fp '("桩号" "顶点数" "区顶高程" "地面高程" "层数" "总面积" "状态"))
+      )
+      (foreach res results
+        (setq sta (car res) layers (cadr res) verts (caddr res))
+        (setq ys (mapcar 'cadr verts))
+        (ljfc-write-line fp
+          (list sta (itoa (length verts))
+            (ljfc-fmt (apply 'max ys) dec-e pad)
+            (ljfc-fmt (apply 'min ys) dec-e pad)
+            (itoa (length layers))
+            (ljfc-fmt (apply '+ (mapcar '(lambda (L) (nth 5 L)) layers)) dec-a pad)
+            "OK"
+          )
+        )
+      )
+      (close fp)
+    )
+  )
+
+  ;; 6. 实地坐标表（可选）
+  (if (= (ljfc-cfg 'do-coord) 1)
+    (progn
+      (setq fp (ljfc-open-csv (strcat prefix "实地坐标表.csv") f))
+      (if fp
+        (progn
+          (if (= f 0)
+            (ljfc-write-line fp '("桩号" "层号" "位置" "偏距" "实地X" "实地Y" "高程"))
+          )
+          (foreach res results
+            (setq sta (car res) layers (cadr res) verts (caddr res) cx (cadddr res))
+            (foreach lyr layers
+              (setq pts (ljfc-extract-points lyr verts cx
+                          (if (= (ljfc-cfg 'mode) 2) 1 0)))
+              (foreach p pts
+                (ljfc-write-line fp
+                  (list sta (itoa (nth 12 lyr)) (car p)
+                    (ljfc-fmt (- (cadr p) cx) dec-o pad)
+                    (ljfc-fmt (* (cadr p) factor) dec-c pad)
+                    (ljfc-fmt (* (caddr p) factor) dec-c pad)
+                    (ljfc-fmt (caddr p) dec-e pad)
+                  )
+                )
+              )
+            )
+          )
+          (close fp)
+        )
+      )
+    )
+  )
+
+  (princ (strcat "\n  成果表已导出至: " dir))
 )
 
-;;; ---------- 对话框 ----------
-(defun ljfc-set-tile (key val)
-  (if (set_tile key val) t)
+;;; ==================== 对话框 ====================
+(defun ljfc-set-tile (key val) (if (set_tile key val) t))
+
+(defun ljfc-load-main (/ al)
+  (set_tile "rb_mode1" (if (= (ljfc-cfg 'mode) 1) "1" "0"))
+  (set_tile "rb_mode2" (if (= (ljfc-cfg 'mode) 2) "1" "0"))
+  (ljfc-set-tile "t96" (ljfc-cfg 'z96))
+  (ljfc-set-tile "t95" (ljfc-cfg 'z95))
+  (ljfc-set-tile "t94" (ljfc-cfg 'z94))
+  (ljfc-set-tile "t93" (ljfc-cfg 'z93))
+  (ljfc-set-tile "c96" (itoa (ljfc-cfg 'c96)))
+  (ljfc-set-tile "c95" (itoa (ljfc-cfg 'c95)))
+  (ljfc-set-tile "c94" (itoa (ljfc-cfg 'c94)))
+  (ljfc-set-tile "c93" (itoa (ljfc-cfg 'c93)))
+  (start_list "pop_align")
+  (foreach al *ljfc-align-label* (add_list al))
+  (end_list)
+  (set_tile "pop_align" (itoa (ljfc-cfg 'align)))
+  (ljfc-set-tile "t_text_color" (itoa (ljfc-cfg 'text-color)))
+  (ljfc-set-tile "t_scale_x" (rtos (ljfc-cfg 'scale-x) 2 4))
+  (ljfc-set-tile "t_scale_y" (rtos (ljfc-cfg 'scale-y) 2 4))
+  (ljfc-set-tile "t_dec_off" (itoa (ljfc-cfg 'dec-off)))
+  (ljfc-set-tile "t_dec_elev" (itoa (ljfc-cfg 'dec-elev)))
+  (ljfc-set-tile "t_start_layer" (itoa (ljfc-cfg 'start-layer)))
+  (ljfc-set-tile "t_sta_start" (rtos (ljfc-cfg 'sta-start) 2 3))
+  (ljfc-set-tile "t_dec_coord" (itoa (ljfc-cfg 'dec-coord)))
+  (ljfc-set-tile "t_dec_area" (itoa (ljfc-cfg 'dec-area)))
+  (set_tile "cb_range" (itoa (ljfc-cfg 'do-range)))
+  (set_tile "cb_coord" (itoa (ljfc-cfg 'do-coord)))
+  (set_tile "cb_area"  (itoa (ljfc-cfg 'do-area)))
+  (set_tile "cb_append" (itoa (ljfc-cfg 'append)))
+  (set_tile "cb_midang" (itoa (ljfc-cfg 'midang)))
+  (set_tile "cb_nozero" (itoa (ljfc-cfg 'nozero)))
 )
 
-(defun ljfc-load-cfg-to-dlg (/ dcl)
-  (ljfc-set-tile "t_layer" (rtos (ljfc-cfg 'thick) 2 4))
+(defun ljfc-read-main (/ mode z96 z95 z94 z93 c96 c95 c94 c93 al)
+  (setq mode (if (= (get_tile "rb_mode2") "1") 2 1)
+        z96 (ljfc-trim (get_tile "t96"))
+        z95 (ljfc-trim (get_tile "t95"))
+        z94 (ljfc-trim (get_tile "t94"))
+        z93 (ljfc-trim (get_tile "t93"))
+        c96 (ljfc-int (get_tile "c96") 1)
+        c95 (ljfc-int (get_tile "c95") 6)
+        c94 (ljfc-int (get_tile "c94") 2)
+        c93 (ljfc-int (get_tile "c93") 3)
+        al  (atoi (get_tile "pop_align"))
+  )
+  ;; 校验：至少要有层厚配置
+  (if (and (= z96 "") (= z95 "") (= z94 "") (= z93 ""))
+    (progn
+      (alert "请至少填写一个分区的层厚配置！")
+      (setq z93 "0.3")
+    )
+  )
+  (ljfc-cfg-set 'mode mode)
+  (ljfc-cfg-set 'z96 z96)
+  (ljfc-cfg-set 'z95 z95)
+  (ljfc-cfg-set 'z94 z94)
+  (ljfc-cfg-set 'z93 z93)
+  (ljfc-cfg-set 'c96 c96)
+  (ljfc-cfg-set 'c95 c95)
+  (ljfc-cfg-set 'c94 c94)
+  (ljfc-cfg-set 'c93 c93)
+  (ljfc-cfg-set 'align (if (and (>= al 0) (<= al 8)) al 1))
+  (ljfc-cfg-set 'text-color (ljfc-int (get_tile "t_text_color") 4))
+  (ljfc-cfg-set 'scale-x (ljfc-num (get_tile "t_scale_x")))
+  (ljfc-cfg-set 'scale-y (ljfc-num (get_tile "t_scale_y")))
+  (ljfc-cfg-set 'dec-off (ljfc-int (get_tile "t_dec_off") 3))
+  (ljfc-cfg-set 'dec-elev (ljfc-int (get_tile "t_dec_elev") 3))
+  (ljfc-cfg-set 'start-layer (ljfc-int (get_tile "t_start_layer") 1))
+  (ljfc-cfg-set 'sta-start (ljfc-num (get_tile "t_sta_start")))
+  (ljfc-cfg-set 'dec-coord (ljfc-int (get_tile "t_dec_coord") 3))
+  (ljfc-cfg-set 'dec-area (ljfc-int (get_tile "t_dec_area") 3))
+  (ljfc-cfg-set 'do-range (atoi (get_tile "cb_range")))
+  (ljfc-cfg-set 'do-coord (atoi (get_tile "cb_coord")))
+  (ljfc-cfg-set 'do-area  (atoi (get_tile "cb_area")))
+  (ljfc-cfg-set 'append  (atoi (get_tile "cb_append")))
+  (ljfc-cfg-set 'midang  (atoi (get_tile "cb_midang")))
+  (ljfc-cfg-set 'nozero  (atoi (get_tile "cb_nozero")))
+)
+
+(defun ljfc-load-output ()
   (ljfc-set-tile "t_station" (ljfc-cfg 'station))
-  (ljfc-set-tile "t_prefix" (ljfc-cfg 'prefix))
-  (ljfc-set-tile "t_suffix" (ljfc-cfg 'suffix))
-  (set_tile "cb_auto_center" (itoa (ljfc-cfg 'auto-center)))
-  (ljfc-set-tile "t_center_x" (rtos (ljfc-cfg 'center-x) 2 4))
-  (set_tile "cb_left"  (itoa (ljfc-cfg 'pos-left)))
-  (set_tile "cb_mid"   (itoa (ljfc-cfg 'pos-mid)))
-  (set_tile "cb_right" (itoa (ljfc-cfg 'pos-right)))
-  (set_tile "cb_node"  (itoa (ljfc-cfg 'pos-node)))
-  (set_tile "cb_draw"  (itoa (ljfc-cfg 'do-draw)))
-  (set_tile "cb_annotate" (itoa (ljfc-cfg 'do-annotate)))
-  (set_tile "cb_export" (itoa (ljfc-cfg 'do-export)))
-  (ljfc-set-tile "t_path" (ljfc-cfg 'out-path))
+  (ljfc-set-tile "t_step" (rtos (ljfc-cfg 'step) 2 1))
+  (ljfc-set-tile "t_outdir" (ljfc-cfg 'outdir))
   (ljfc-set-tile "t_layer_line" (ljfc-cfg 'layer-line))
   (ljfc-set-tile "t_layer_text" (ljfc-cfg 'layer-text))
+  (ljfc-set-tile "t_text_h" (rtos (ljfc-cfg 'text-h) 2 2))
+  (set_tile "cb_draw" (itoa (ljfc-cfg 'do-draw)))
+  (set_tile "cb_annotate" (itoa (ljfc-cfg 'do-annotate)))
+  (set_tile "cb_export" (itoa (ljfc-cfg 'do-export)))
 )
 
-(defun ljfc-read-dlg (/ th st pre suf ac cx pl pm pr pn dr an ex ly lt)
-  (setq th (ljfc-num (get_tile "t_layer"))
-        st (ljfc-trim (get_tile "t_station"))
-        pre (ljfc-trim (get_tile "t_prefix"))
-        suf (ljfc-trim (get_tile "t_suffix"))
-        ac (atoi (get_tile "cb_auto_center"))
-        cx (ljfc-num (get_tile "t_center_x"))
-        pl (atoi (get_tile "cb_left"))
-        pm (atoi (get_tile "cb_mid"))
-        pr (atoi (get_tile "cb_right"))
-        pn (atoi (get_tile "cb_node"))
-        dr (atoi (get_tile "cb_draw"))
-        an (atoi (get_tile "cb_annotate"))
-        ex (atoi (get_tile "cb_export"))
-        ly (ljfc-trim (get_tile "t_layer_line"))
-        lt (ljfc-trim (get_tile "t_layer_text"))
+(defun ljfc-read-output (/ st sp)
+  (setq st (ljfc-trim (get_tile "t_station"))
+        sp (ljfc-num (get_tile "t_step"))
   )
-  (if (null th) (setq th (ljfc-cfg 'thick)))
-  (if (null cx) (setq cx (ljfc-cfg 'center-x)))
-  (if (= st "") (setq st (ljfc-cfg 'station)))
-  (if (= pre "") (setq pre (ljfc-cfg 'prefix)))
-  (if (= suf "") (setq suf (ljfc-cfg 'suffix)))
-  (if (= ly "") (setq ly (ljfc-cfg 'layer-line)))
-  (if (= lt "") (setq lt (ljfc-cfg 'layer-text)))
-
-  (ljfc-cfg-set 'thick th)
+  (if (= st "") (setq st "K0+000"))
+  (if (null sp) (setq sp 20.0))
   (ljfc-cfg-set 'station st)
-  (ljfc-cfg-set 'prefix pre)
-  (ljfc-cfg-set 'suffix suf)
-  (ljfc-cfg-set 'auto-center ac)
-  (ljfc-cfg-set 'center-x cx)
-  (ljfc-cfg-set 'pos-left pl)
-  (ljfc-cfg-set 'pos-mid pm)
-  (ljfc-cfg-set 'pos-right pr)
-  (ljfc-cfg-set 'pos-node pn)
-  (ljfc-cfg-set 'do-draw dr)
-  (ljfc-cfg-set 'do-annotate an)
-  (ljfc-cfg-set 'do-export ex)
-  (ljfc-cfg-set 'layer-line ly)
-  (ljfc-cfg-set 'layer-text lt)
+  (ljfc-cfg-set 'step sp)
+  (ljfc-cfg-set 'outdir (ljfc-trim (get_tile "t_outdir")))
+  (ljfc-cfg-set 'layer-line (ljfc-trim (get_tile "t_layer_line")))
+  (ljfc-cfg-set 'layer-text (ljfc-trim (get_tile "t_layer_text")))
+  (ljfc-cfg-set 'text-h (ljfc-num (get_tile "t_text_h")))
+  (ljfc-cfg-set 'do-draw (atoi (get_tile "cb_draw")))
+  (ljfc-cfg-set 'do-annotate (atoi (get_tile "cb_annotate")))
+  (ljfc-cfg-set 'do-export (atoi (get_tile "cb_export")))
 )
 
-(defun ljfc-show-help (/ dcl)
-  (setq dcl (load_dialog "ljfc.dcl"))
-  (if (> dcl 0)
+(defun ljfc-pick-outdir (/ p)
+  (if (setq p (getfiled "选择成果输出目录" (ljfc-cfg 'outdir) "csv" 1))
     (progn
-      (new_dialog "ljfc_help" dcl)
-      (action_tile "accept" "(done_dialog 1)")
-      (start_dialog)
-      (unload_dialog dcl)
+      (ljfc-cfg-set 'outdir (vl-filename-directory p))
+      (set_tile "t_outdir" (ljfc-cfg 'outdir))
     )
-    (princ "\n  [错误] 找不到 ljfc.dcl")
   )
 )
 
-(defun ljfc-dialog (/ dcl dlgret rc)
+;;; 二级对话框：不能在主对话框的 action 回调里嵌套 start_dialog，
+;;; 统一由主循环用「返回码 + 外层循环」串行切换。
+(defun ljfc-dialog-sub-output (dcl / r)
+  (if (new_dialog "ljfc_output" dcl)
+    (progn
+      (ljfc-load-output)
+      (action_tile "btn_browse" "(ljfc-pick-outdir)")
+      (action_tile "accept" "(ljfc-read-output) (done_dialog 1)")
+      (action_tile "cancel" "(done_dialog 0)")
+      (setq r (start_dialog))
+    )
+    (setq r -1)
+  )
+  r
+)
+
+(defun ljfc-dialog-help (dcl / r)
+  (if (new_dialog "ljfc_help" dcl)
+    (progn
+      (action_tile "accept" "(done_dialog 1)")
+      (setq r (start_dialog))
+    )
+    (setq r -1)
+  )
+  r
+)
+
+(defun ljfc-dialog (/ dcl ret go ok)
   (setq dcl (load_dialog "ljfc.dcl"))
   (if (< dcl 0)
     (progn (princ "\n  [错误] 找不到 ljfc.dcl，请确认与 ljfc.lsp 在同一目录") nil)
     (progn
-      (if (not (new_dialog "ljfc_main" dcl))
-        (progn (unload_dialog dcl) (princ "\n  [错误] 对话框定义失败") nil)
-        (progn
-          (ljfc-load-cfg-to-dlg)
-          (action_tile "btn_help" "(ljfc-show-help)")
-          (action_tile "btn_browse" "(ljfc-pick-path)")
-          (action_tile "accept" "(ljfc-read-dlg) (done_dialog 1)")
-          (action_tile "cancel" "(done_dialog 0)")
-          (setq dlgret (start_dialog))
-          (unload_dialog dcl)
-          (= dlgret 1)
+      (setq go T ret 0 ok nil)
+      (while go
+        (if (not (new_dialog "ljfc_main" dcl))
+          (progn (setq go nil) (princ "\n  [错误] 对话框定义失败"))
+          (progn
+            (ljfc-load-main)
+            (action_tile "btn_output" "(ljfc-read-main) (done_dialog 2)")
+            (action_tile "btn_help"   "(done_dialog 3)")
+            (action_tile "accept" "(ljfc-read-main) (done_dialog 1)")
+            (action_tile "cancel" "(done_dialog 0)")
+            (setq ret (start_dialog))
+            (cond
+              ((= ret 1) (setq ok T  go nil))
+              ((= ret 0) (setq ok nil go nil))
+              ((= ret 2) (ljfc-dialog-sub-output dcl))
+              ((= ret 3) (ljfc-dialog-help dcl))
+              (t         (setq go nil))
+            )
+          )
         )
       )
+      (unload_dialog dcl)
+      ok
     )
   )
 )
 
-(defun ljfc-pick-path (/ p)
-  (if (setq p (getfiled "选择数据输出文件" (ljfc-cfg 'out-path) "csv" 1))
+;;; ==================== 处理单个断面 ====================
+(defun ljfc-process-section (ename station idx / verts ys ytop ybot bands
+                             layers cx results)
+  (setq verts (ljfc-get-vertices ename))
+  (if (and verts (>= (length verts) 2))
     (progn
-      (ljfc-cfg-set 'out-path p)
-      (set_tile "t_path" p)
+      (setq ys (mapcar 'cadr verts)
+            ytop (apply 'max ys)
+            ybot (apply 'min ys)
+            cx (ljfc-center-x verts)
+      )
+      ;; 桩号：先识别，识别不到按序号
+      (if (null station)
+        (setq station (ljfc-next-station
+          (ljfc-cfg 'station)
+          (* idx (if (ljfc-cfg 'step) (ljfc-cfg 'step) 20.0))))
+      )
+      ;; 分区层带 → 计算层 → 编号
+      (setq bands (ljfc-build-bands ytop ybot))
+      (setq layers (ljfc-compute-layers verts bands))
+      (setq layers (ljfc-number-layers layers (ljfc-cfg 'start-layer)))
+
+      ;; 绘制
+      (if (= (ljfc-cfg 'do-draw) 1)
+        (progn
+          (ljfc-ensure-layer (ljfc-cfg 'layer-line) (ljfc-cfg 'c93))
+          (ljfc-draw-lines layers (ljfc-cfg 'layer-line))
+        )
+      )
+      ;; 填筑范围线
+      (if (= (ljfc-cfg 'do-range) 1)
+        (progn
+          (ljfc-ensure-layer "LJFC-RANGE" 8)
+          (ljfc-draw-range verts "LJFC-RANGE")
+        )
+      )
+      ;; 标注
+      (if (= (ljfc-cfg 'do-annotate) 1)
+        (progn
+          (ljfc-ensure-layer (ljfc-cfg 'layer-text) (ljfc-cfg 'text-color))
+          (ljfc-annotate layers (ljfc-cfg 'layer-text) station)
+        )
+      )
+      (setq results (list station layers verts cx))
+      (princ (strcat "\n  [" station "] " (itoa (length layers)) " 层，面积 "
+                     (ljfc-fmt (apply '+ (mapcar '(lambda (L) (nth 5 L)) layers))
+                               (ljfc-cfg 'dec-area) (ljfc-cfg 'nozero)) " m2"))
     )
+    (princ "\n  [警告] 跳过非多段线对象")
   )
+  results
 )
 
-;;; ---------- 主命令 ----------
-(defun C:LJFC (/ ename verts y-top y-bot ys center-x layers thick
-                ly-line ly-text pos-flags center-x-val total-area)
-  (princ "\n=== 路基分层 LJFC ===")
+;;; ==================== 主命令 ====================
+(defun C:LJFC (/ ss i ename results res station total n)
+  (princ "\n=== 路基分层 V4.0（QTools 操作复刻）===")
   (if (not (ljfc-dialog))
     (princ "\n  已取消。")
     (progn
-      ;; 拾取区顶线
-      (setq ename (car (entsel "\n请拾取区顶线（填方区顶面多段线）: ")))
-      (if (null ename)
-        (princ "\n  未选择对象，已退出。")
+      (setq ss (ssget '((0 . "LWPOLYLINE,POLYLINE"))))
+      (if (null ss)
+        (princ "\n  未选择断面（支持框选多个多段线），已退出。")
         (progn
-          (setq verts (ljfc-get-vertices ename))
-          (if (or (null verts) (< (length verts) 2))
-            (princ "\n  [错误] 所选对象不是多段线或顶点不足。")
-            (progn
-              (setq ys (mapcar 'cadr verts)
-                    y-top (apply 'max ys)
-                    y-bot (apply 'min ys)
-                    thick (ljfc-cfg 'thick)
-                    ly-line (ljfc-cfg 'layer-line)
-                    ly-text (ljfc-cfg 'layer-text)
-              )
-              ;; 中桩 X
-              (if (= (ljfc-cfg 'auto-center) 1)
-                (progn
-                  (setq center-x-val
-                    (/ (+ (apply 'min
-                              (mapcar 'car
-                                (vl-remove-if-not
-                                  '(lambda (p) (<= (ljfc-abs (- (cadr p) y-top)) 1e-9))
-                                  verts)))
-                          (apply 'max
-                              (mapcar 'car
-                                (vl-remove-if-not
-                                  '(lambda (p) (<= (ljfc-abs (- (cadr p) y-top)) 1e-9))
-                                  verts))))
-                       2.0)
-                  )
-                )
-                (setq center-x-val (ljfc-cfg 'center-x))
-              )
-              (setq center-x center-x-val)
-
-              ;; 计算
-              (setq layers (ljfc-compute-layers verts thick y-top y-bot center-x))
-              (setq total-area (apply '+ (mapcar '(lambda (L) (nth 5 L)) layers)))
-
-              ;; 绘制
-              (if (= (ljfc-cfg 'do-draw) 1)
-                (progn (ljfc-ensure-layer ly-line 1) (ljfc-draw-lines layers ly-line))
-              )
-              ;; 标注
-              (if (= (ljfc-cfg 'do-annotate) 1)
-                (progn
-                  (ljfc-ensure-layer ly-text 2)
-                  (ljfc-annotate layers ly-text (ljfc-cfg 'station)
-                                 (ljfc-cfg 'prefix) (ljfc-cfg 'suffix) center-x)
-                )
-              )
-              ;; 导出
-              (if (= (ljfc-cfg 'do-export) 1)
-                (ljfc-export-csv layers verts center-x)
-              )
-
-              (princ (strcat "\n  完成：共 " (itoa (length layers))
-                             " 层，总面积 " (ljfc-fmt total-area 2) " m2"))
+          (setq i 0 results nil total 0)
+          (repeat (sslength ss)
+            (setq ename (ssname ss i)
+                  station (ljfc-find-station (ljfc-get-vertices ename))
             )
+            (setq res (ljfc-process-section ename station i))
+            (if res (setq results (cons res results)))
+            (setq i (1+ i))
           )
+          (setq results (reverse results))
+          (if (= (ljfc-cfg 'do-export) 1)
+            (if results (ljfc-export-all results))
+          )
+          (setq total (apply '+ (mapcar
+            '(lambda (r) (apply '+ (mapcar '(lambda (L) (nth 5 L)) (cadr r)))) results)))
+          (princ (strcat "\n  完成：共 " (itoa (length results)) " 个断面，总面积 "
+                         (ljfc-fmt total (ljfc-cfg 'dec-area) (ljfc-cfg 'nozero)) " m2"))
         )
       )
     )
@@ -488,5 +917,8 @@
   (princ)
 )
 
-(princ "\n路基分层插件已加载。命令：LJFC")
+;;; DM 快捷键（与 QTools 一致）
+(defun C:DM () (C:LJFC))
+
+(princ "\n路基分层 V4.0 已加载。命令：LJFC 或 DM")
 (princ)

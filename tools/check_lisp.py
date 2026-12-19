@@ -69,8 +69,9 @@ def check_functions(lsp_text: str, clean: str) -> int:
     print(f"[INFO] 自定义函数 {len(defs)} 个: {', '.join(sorted(defs))}")
 
     # 关键函数必须存在
-    required = {"C:LJFC", "ljfc-compute-layers", "ljfc-horizontal-intersections",
-                "ljfc-layer-bands", "ljfc-export-csv", "ljfc-get-vertices"}
+    required = {"C:LJFC", "C:DM", "ljfc-compute-layers", "ljfc-horizontal-intersections",
+                "ljfc-build-bands", "ljfc-export-all", "ljfc-get-vertices",
+                "ljfc-parse-thicks", "ljfc-number-layers"}
     missing = required - defs
     if missing:
         print(f"[FAIL] 缺少关键函数: {missing}")

@@ -3,7 +3,10 @@
 等价性验证：把 AutoLISP 主程序的计算逻辑用 Python 忠实复刻，
 与 geometry_ref.py 参考实现逐项比对，确保移植无偏差。
 
-同时生成样例断面的分层数据 CSV，供人工核对。
+覆盖：
+  1. 交点/面积几何内核（等厚分层，与参考实现比对）
+  2. V4.0 新增：层厚组合串解析、96/95/94/93 分区层带构建、层号编排
+  3. 分区分层面积合计 == 精确断面面积
 """
 
 import os
@@ -17,10 +20,11 @@ from geometry_ref import (  # noqa: E402
 )
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
+EPS = 1e-9
 
 
-# ---- 忠实复刻 AutoLISP ljfc.lsp 的计算逻辑 ----
-def lisp_dedup_sort(xs, eps=1e-9):
+# ---------- 忠实复刻 AutoLISP 计算逻辑 ----------
+def lisp_dedup_sort(xs, eps=EPS):
     out = []
     for x in sorted(xs):
         if not out or abs(x - out[-1]) > eps:
@@ -28,7 +32,7 @@ def lisp_dedup_sort(xs, eps=1e-9):
     return out
 
 
-def lisp_horizontal_intersections(verts, y, eps=1e-9):
+def lisp_horizontal_intersections(verts, y, eps=EPS):
     xs = []
     for i in range(len(verts) - 1):
         x1, y1 = verts[i]
@@ -44,13 +48,70 @@ def lisp_horizontal_intersections(verts, y, eps=1e-9):
     return lisp_dedup_sort(xs, eps)
 
 
-def lisp_layer_bands(y_top, y_bot, t, eps=1e-9):
+def lisp_parse_thicks(s):
+    """'0.2+0.3+0.25' -> [0.2, 0.3, 0.25]"""
+    out = []
+    for part in s.split("+"):
+        part = part.strip()
+        if part:
+            v = float(part)
+            if v > EPS:
+                out.append(v)
+    return out
+
+
+def lisp_build_bands(y_top, y_bot, cfg):
+    """自上而下 96->95->94->93，返回 [(etop, ebot, thick, zone, color)]"""
+    y = y_top
+    out = []
+    for zone_key, zone_no in (("z96", 96), ("z95", 95), ("z94", 94)):
+        seq = lisp_parse_thicks(cfg.get(zone_key, ""))
+        for thick in seq:
+            if y - y_bot <= EPS:
+                break
+            d = min(thick, y - y_bot)
+            out.append((y, y - d, d, zone_no, cfg.get("c" + str(zone_no), 7)))
+            y -= d
+    thicks93 = lisp_parse_thicks(cfg.get("z93", ""))
+    thick93 = thicks93[0] if thicks93 else 0.3
+    while y - y_bot > EPS:
+        d = min(thick93, y - y_bot)
+        out.append((y, y - d, d, 93, cfg.get("c93", 7)))
+        y -= d
+    return out
+
+
+def lisp_compute(verts, bands):
+    """按分区带计算层数据；层记录索引与 LISP 一致"""
+    result = []
+    for etop, ebot, thick, zone, color in bands:
+        top_xs = lisp_horizontal_intersections(verts, etop)
+        bot_xs = lisp_horizontal_intersections(verts, ebot)
+        if len(bot_xs) >= 2:
+            xl_top, xr_top = top_xs[0], top_xs[-1]
+            xl_bot, xr_bot = bot_xs[0], bot_xs[-1]
+            w_top, w_bot = xr_top - xl_top, xr_bot - xl_bot
+            area = (w_top + w_bot) / 2.0 * (etop - ebot)
+            result.append((etop, ebot, etop - ebot, w_top, w_bot,
+                           area, xl_bot, xr_bot, xl_top, xr_top, zone, color))
+    return result
+
+
+def lisp_number_layers(layers, start):
+    """自下而上编号：93区底层 = start；返回追加层号的层记录"""
+    n = len(layers)
+    out = []
+    for i, L in enumerate(layers):
+        out.append(tuple(list(L) + [start + (n - 1 - i)]))
+    return out
+
+
+def lisp_layer_bands(y_top, y_bot, t, eps=EPS):
+    """旧版等厚层带（几何内核验证用）"""
     bands = []
     y = y_top
     while y > y_bot + eps:
-        bottom = y - t
-        if bottom < y_bot:
-            bottom = y_bot
+        bottom = max(y - t, y_bot)
         bands.append((y, bottom))
         y = bottom
         if bottom <= y_bot + eps:
@@ -58,57 +119,93 @@ def lisp_layer_bands(y_top, y_bot, t, eps=1e-9):
     return bands
 
 
-def lisp_compute(verts, thick, center_x):
+def lisp_compute_equal(verts, thick, center_x):
+    """旧版等厚分层（与参考实现比对）"""
     ys = [p[1] for p in verts]
-    y_top, y_bot = max(ys), min(ys)
     result = []
-    for etop, ebot in lisp_layer_bands(y_top, y_bot, thick):
+    for etop, ebot in lisp_layer_bands(max(ys), min(ys), thick):
         top_xs = lisp_horizontal_intersections(verts, etop)
         bot_xs = lisp_horizontal_intersections(verts, ebot)
         if len(bot_xs) >= 2:
             xl_top, xr_top = top_xs[0], top_xs[-1]
             xl_bot, xr_bot = bot_xs[0], bot_xs[-1]
-            w_top = xr_top - xl_top
-            w_bot = xr_bot - xl_bot
+            w_top, w_bot = xr_top - xl_top, xr_bot - xl_bot
             area = (w_top + w_bot) / 2.0 * (etop - ebot)
             result.append((etop, ebot, etop - ebot, w_top, w_bot,
                            area, xl_bot, xr_bot, xl_top, xr_top))
     return result
 
 
-def verify(verts, thick, center_x=None, station="K1+200"):
-    ref = ref_compute(verts, thick, station=station)
-    if center_x is None:
-        center_x = ref[0].midpoint_x
-    lisp = lisp_compute(verts, thick, center_x)
-
-    assert len(ref) == len(lisp), f"层数不一致: {len(ref)} vs {len(lisp)}"
+# ---------- 验证 ----------
+def verify_equal(poly, thick, station="K1+200"):
+    ref = ref_compute(poly, thick, station=station)
+    lisp = lisp_compute_equal(poly, thick, 0.0)
+    assert len(ref) == len(lisp), f"等厚层数不一致: {len(ref)} vs {len(lisp)}"
     for r, L in zip(ref, lisp):
-        pairs = [
-            ("顶高程", r.elev_top, L[0]),
-            ("底高程", r.elev_bot, L[1]),
-            ("层厚", r.thickness, L[2]),
-            ("顶宽", r.width_top, L[3]),
-            ("底宽", r.width_bot, L[4]),
-            ("面积", r.area, L[5]),
-            ("底左X", r.x_left_bot, L[6]),
-            ("底右X", r.x_right_bot, L[7]),
-        ]
-        for name, a, b in pairs:
+        for name, a, b in (
+            ("顶高程", r.elev_top, L[0]), ("底高程", r.elev_bot, L[1]),
+            ("层厚", r.thickness, L[2]), ("顶宽", r.width_top, L[3]),
+            ("底宽", r.width_bot, L[4]), ("面积", r.area, L[5]),
+            ("底左X", r.x_left_bot, L[6]), ("底右X", r.x_right_bot, L[7]),
+        ):
             assert abs(a - b) < 1e-9, f"{name} 不一致: ref={a} lisp={b}"
     total = sum(x[5] for x in lisp)
-    print(f"[OK] 等价性通过：{len(lisp)} 层，逐项数值一致，面积合计={total:.4f} m2")
+    print(f"[OK] 几何内核等价性：{len(lisp)} 层逐项一致，面积合计={total:.4f} m2")
     return lisp
 
 
-def export_sample_csv(lisp, verts, center_x, path, station="K1+200"):
-    lines = ["桩号,填筑层名称,层厚,偏距,高程,层面积,X坐标,Y坐标,提取位置"]
-    for idx, L in enumerate(lisp, start=1):
-        etop, ebot, th, wt, wb, area, xl, xr = L[:8]
+def verify_zones(poly, exact):
+    cfg = {
+        "z96": "0.2+0.2+0.2+0.2", "c96": 1,
+        "z95": "", "c95": 6,
+        "z94": "0.25+0.25+0.25", "c94": 2,
+        "z93": "0.3", "c93": 3,
+    }
+    ys = [p[1] for p in poly]
+    bands = lisp_build_bands(max(ys), min(ys), cfg)
+    layers = lisp_number_layers(lisp_compute(poly, bands), 1)
+
+    zones = [L[10] for L in layers]
+    n96, n94, n93 = zones.count(96), zones.count(94), zones.count(93)
+    assert n96 == 4, f"96区应4层，实得{n96}"
+    assert n94 == 3, f"94区应3层，实得{n94}"
+    assert n93 == 9, f"93区应9层，实得{n93}"
+
+    # 层号：底层=1，顶层=总数，连续无重复
+    nos = [L[12] for L in layers]
+    assert nos == list(range(len(layers), 0, -1)), f"层号编排错误: {nos}"
+
+    # 区号自上而下 96->94->93
+    assert zones[:4] == [96] * 4 and zones[4:7] == [94] * 3
+    assert zones[7:] == [93] * 9, f"93区顺序错误: {zones[7:]}"
+
+    # 颜色号按区
+    assert all(L[11] == 1 for L in layers[:4]), "96区颜色错误"
+    assert all(L[11] == 2 for L in layers[4:7]), "94区颜色错误"
+    assert all(L[11] == 3 for L in layers[7:]), "93区颜色错误"
+
+    # 面积合计 == 精确断面面积
+    total = sum(L[5] for L in layers)
+    assert abs(total - exact) < 1e-6, f"分区面积合计 {total} != 精确值 {exact}"
+
+    # 末层底高程 == 地面高程
+    assert abs(layers[-1][1] - 0.0) < 1e-9, "末层未落到地面线"
+
+    print(f"[OK] 分区层带等价性：96区{n96}层/94区{n94}层/93区{n93}层，"
+          f"共{len(layers)}层，层号{ nos[-1] }→{ nos[0] }，"
+          f"面积合计={total:.4f} m2（精确值 {exact:.4f}）")
+    return layers
+
+
+def export_sample_csv(layers, poly, center_x, path, station="K1+200"):
+    lines = ["桩号,区,层号,层厚,偏距,高程,层面积,提取位置"]
+    for L in layers:
+        etop, ebot, th, area, xl, xr, zone, no = (
+            L[0], L[1], L[2], L[5], L[6], L[7], L[10], L[12])
         for pos, x in (("左", xl), ("中", center_x), ("右", xr)):
             lines.append(
-                f"{station},第{idx}层,{th:.4f},{x-center_x:.4f},{ebot:.4f},"
-                f"{area:.4f},{x:.4f},{ebot:.4f},{pos}"
+                f"{station},{zone}区-第{no}层,{th:.4f},{x-center_x:.4f},"
+                f"{ebot:.4f},{area:.4f},{x:.4f},{pos}"
             )
     with open(path, "w", encoding="utf-8-sig") as f:
         f.write("\n".join(lines))
@@ -118,19 +215,17 @@ def export_sample_csv(lisp, verts, center_x, path, station="K1+200"):
 def main():
     poly = make_trapezoid_section(h=4.0, top_w=12.0, slope=1.5)
     exact = trapezoid_area(poly + [poly[0]])
-    print(f"标准梯形断面：上底12 下底24 高4，精确面积={exact:.4f} m2")
+    print(f"标准梯形断面：上底12 下底24 高4，精确面积={exact:.4f} m2\n")
 
-    lisp = verify(poly, 0.4, station="K1+200")
-    total = sum(x[5] for x in lisp)
-    assert abs(total - exact) < 1e-6, "分层面积合计与精确面积不符"
+    print("1) 等厚分层（几何内核回归）")
+    verify_equal(poly, 0.4)
+    verify_equal(poly, 0.3)
 
-    # 非整除层厚（末层截断）
-    print("\n非整除层厚 0.3m 验证：")
-    lisp2 = verify(poly, 0.3, station="K2+050")
-    assert abs(lisp2[-1][1] - 0.0) < 1e-9, "末层底高程应截到地面"
+    print("\n2) 分区层厚组合（V4.0 新增逻辑）")
+    layers = verify_zones(poly, exact)
 
     out = os.path.join(ROOT, "samples", "sample_layer_data.csv")
-    export_sample_csv(lisp, poly, 0.0, out)
+    export_sample_csv(layers, poly, 0.0, out)
     print("\n全部等价性验证通过")
 
 
