@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""AutoLISP 静态检查：括号/引号配对、函数定义与调用、DCL 键匹配。"""
+"""AutoLISP 静态检查：括号/引号配对、函数定义与调用、DCL 键匹配、
+对话框回调交互函数禁令。"""
 
 import os
 import re
@@ -107,6 +108,54 @@ def check_dcl_keys(lsp_text: str, dcl_text: str, clean: str) -> int:
     return errs
 
 
+def check_dialog_interaction(lsp_text: str) -> int:
+    """防止在模态对话框回调里调用命令行交互函数。
+
+    AutoCAD 在 start_dialog 期间会忽略 entsel/ssget/getfiled 等函数，
+    表现为「按钮点了没反应」。检查范围包括 action_tile 回调字符串本身，
+    以及回调所调用函数的函数体（间接调用同样致命）。
+    """
+    errs = 0
+    interactive = ("entsel", "ssget", "getfiled", "getpoint", "getstring",
+                   "getreal", "getint", "getkword", "getangle", "getdist",
+                   "getcorner", "getorient")
+
+    # 1. 建立 defun 函数体索引（顶格 (defun 开始）
+    lines = lsp_text.split("\n")
+    starts = [i for i, l in enumerate(lines) if l.startswith("(defun ")]
+    bodies = {}
+    for k, s in enumerate(starts):
+        e = starts[k + 1] if k + 1 < len(starts) else len(lines)
+        m = re.match(r'\(defun\s+([^\s()]+)', lines[s])
+        if m:
+            body = "\n".join(lines[s:e])
+            bodies[m.group(1)] = strip_comments_and_strings(body)[0]
+
+    # 2. 提取所有 action_tile 回调字符串
+    callbacks = re.findall(r'action_tile\s+"[^"]*"\s+"((?:[^"\\]|\\.)*)"', lsp_text)
+
+    def bad_fns(code: str):
+        return [f for f in interactive if re.search(r'\(\s*' + f + r'\b', code, re.I)]
+
+    for cb in callbacks:
+        # 直接调用
+        direct = bad_fns(cb)
+        if direct:
+            print(f"[FAIL] action_tile 回调直接调用交互函数 {direct}: {cb[:70]}")
+            errs += 1
+        # 间接调用：回调调用的函数体内含交互函数
+        for fn in re.findall(r'\(([A-Za-z][\w:*\-]*)\s', cb):
+            body = bodies.get(fn, "")
+            bad = bad_fns(body)
+            if bad:
+                print(f"[FAIL] action_tile 回调调用 {fn}，其函数体内含交互函数 {bad}")
+                errs += 1
+
+    if errs == 0:
+        print(f"[OK] 对话框回调无交互函数（检查 {len(callbacks)} 个 action_tile）")
+    return errs
+
+
 def check_algorithm_parity(lsp_clean: str) -> int:
     """核对 AutoLISP 与 Python 参考算法的关键常量/公式一致。"""
     errs = 0
@@ -138,6 +187,7 @@ def main():
     total += check_parens(dcl_clean, "ljfc.dcl")
     total += check_functions(lsp_text, lsp_clean)
     total += check_dcl_keys(lsp_text, dcl_text, lsp_text)
+    total += check_dialog_interaction(lsp_text)
     total += check_algorithm_parity(lsp_clean)
 
     print("\n" + ("=" * 40))
