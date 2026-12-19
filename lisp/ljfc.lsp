@@ -54,6 +54,7 @@
     (cons 'ground-layer "")    ; ②原地面线图层
     (cons 'elev-layer   "")    ; ③设计顶标高文字图层
     (cons 'sta-layer    "")    ; ④里程桩号文字图层
+    (cons 'mid-layer    "")    ; ⑤道路中线图层（偏距基准，中桩X）
     (cons 'sta-radius   15.0)  ; 文字识别半径
     (cons 'random       0)     ; 区间随机厚度
     (cons 'rand-min     0.25)
@@ -579,11 +580,13 @@
                   gv (ljfc-get-vertices e)
             )
             (if (and gv (/= (length gv) 0))
-              (setq score (- (apply 'min (mapcar 'cadr gv))
-                             (apply 'min (mapcar 'cadr top-verts))))
+              ;; score = 顶面最低点 - 地面最低点；>0 表示地面确实低于顶面
+              (setq score (- (apply 'min (mapcar 'cadr top-verts))
+                             (apply 'min (mapcar 'cadr gv))))
               (setq score nil)
             )
-            (if (and score (> score 0) (or (null best-score) (< score best-score)))
+            ;; 取地面最低点最低者（真正的地面线）；忽略顶面线自身(score≈0)
+            (if (and score (> score 1e-6) (or (null best-score) (> score best-score)))
               (setq best gv best-score score)
             )
             (setq i (1+ i))
@@ -648,8 +651,8 @@
 )
 
 ;;; ①识别设计顶面多段线：返回断面列表
-;;; 每个断面 = (顶面顶点 地面顶点 设计顶标高 桩号)
-(defun ljfc-recognize-sections (ss / i e tv gv elev station out tl)
+;;; 每个断面 = (顶面顶点 地面顶点 设计顶标高 桩号 中线X)
+(defun ljfc-recognize-sections (ss / i e tv gv elev station midx out tl)
   (setq out nil i 0
         tl (ljfc-trim (ljfc-cfg 'top-layer))
   )
@@ -665,7 +668,9 @@
         (setq elev (ljfc-find-design-elev tv))
         ;; ④里程桩号
         (setq station (ljfc-find-station tv))
-        (setq out (cons (list tv gv elev station) out))
+        ;; ⑤道路中线（中桩 X，偏距基准）
+        (setq midx (ljfc-find-center-x tv))
+        (setq out (cons (list tv gv elev station midx) out))
       )
     )
     (setq i (1+ i))
@@ -827,7 +832,7 @@
   )
 )
 
-;;; ---------- 中桩 X：路床顶顶点 X 均值 ----------
+;;; ---------- 中桩 X：路床顶顶点 X 均值（无中线时的回退） ----------
 (defun ljfc-center-x (verts / ys ytop topxs)
   (setq ys (mapcar 'cadr verts)
         ytop (apply 'max ys)
@@ -836,6 +841,67 @@
             '(lambda (p) (<= (ljfc-abs (- (cadr p) ytop)) 1e-9)) verts))
   )
   (if topxs (/ (apply '+ topxs) (length topxs)) 0.0)
+)
+
+;;; ---------- ⑤识别道路中线，返回中桩 X ----------
+;;; 优先按中线图层查找；中线为竖直线/近竖直多段线，取其在断面
+;;; X 范围内、且最接近顶面中点的那条线的 X。识别不到返回 nil（回退顶面均值）。
+(defun ljfc-find-center-x (top-verts / ml ss i e ed typ verts xs xmin xmax
+                           cx-mid best best-dist d p)
+  (setq ml (ljfc-trim (ljfc-cfg 'mid-layer)))
+  (setq xs (mapcar 'car top-verts)
+        xmin (apply 'min xs) xmax (apply 'max xs)
+        cx-mid (/ (+ xmin xmax) 2.0)
+        best nil best-dist nil
+  )
+  (if (and (/= ml "") (tblsearch "LAYER" ml))
+    (progn
+      ;; 按图层取直线与多段线
+      (setq ss (ssget "X" (list '(0 . "LINE,LWPOLYLINE,POLYLINE") (cons 8 ml))))
+      (if ss
+        (progn
+          (setq i 0)
+          (repeat (sslength ss)
+            (setq e (ssname ss i) ed (entget e) typ (cdr (assoc 0 ed)))
+            (cond
+              ((= typ "LINE")
+                ;; 只认近竖直线：两端 X 差小于两端 Y 差
+                (setq verts (list
+                  (list (cdr (assoc 10 ed)) (cdr (assoc 20 ed)))
+                  (list (cdr (assoc 11 ed)) (cdr (assoc 21 ed)))))
+                (if (<= (ljfc-abs (- (car (car verts)) (car (cadr verts))))
+                        (ljfc-abs (- (cadr (car verts)) (cadr (cadr verts)))))
+                  (setq p (list (/ (+ (car (car verts)) (car (cadr verts))) 2.0)
+                                (/ (+ (cadr (car verts)) (cadr (cadr verts))) 2.0)))
+                  (setq p nil)
+                )
+              )
+              ((or (= typ "LWPOLYLINE") (= typ "POLYLINE"))
+                (setq verts (ljfc-get-vertices e))
+                (if (and verts (>= (length verts) 2))
+                  (setq p (list (car (nth 0 verts)) (cadr (nth 0 verts))))
+                  (setq p nil)
+                )
+              )
+              (T (setq p nil))
+            )
+            ;; 候选点须落在断面 X 范围内（放宽 2%），取最接近断面中点者
+            (if (and p (>= (car p) (- xmin (* 0.02 (- xmax xmin))))
+                     (<= (car p) (+ xmax (* 0.02 (- xmax xmin)))))
+              (progn
+                (setq d (ljfc-abs (- (car p) cx-mid)))
+                (if (or (null best-dist) (< d best-dist))
+                  (setq best (car p) best-dist d)
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  best
 )
 
 ;;; ---------- 成果表导出 ----------
@@ -857,7 +923,8 @@
 )
 
 (defun ljfc-export-all (results / dir prefix fp i res sta layers verts cx lyr pts
-                        pad dec-o dec-e dec-c dec-a f ys factor)
+                        pad dec-o dec-e dec-c dec-a f ys factor
+                        lyr-sorted seq no zone thick elev xl xr)
   (setq dir (ljfc-cfg 'outdir))
   (if (or (null dir) (= dir "")) (setq dir (getvar "DWGPREFIX")))
   (if (/= (substr dir (strlen dir) 1) "\\")
@@ -1034,6 +1101,50 @@
     )
   )
 
+  ;; 7. 横断面分层数据成果表（格式对齐现场 Excel：每层左/右两行）
+  ;;    列：桩号 偏距 标高 层厚 层数 区域 备注 填筑日期
+  ;;    偏距左负右正；标高取层顶高程；层厚为该层厚度；
+  ;;    层数"第N层"(顶=总数)；区域按区号；备注/日期为人工施工信息，留空待填。
+  (setq fp (ljfc-open-csv (strcat prefix "横断面分层数据成果表.csv") f))
+  (if fp
+    (progn
+      (ljfc-write-line fp '("横断面分层数据成果表"))
+      (ljfc-write-line fp
+        '("桩号" "偏距" "标高" "层厚" "层数" "区域" "备注" "填筑日期"))
+      (foreach res results
+        (setq sta (car res) layers (cadr res) cx (cadddr res))
+        (setq lyr-sorted (vl-sort layers
+          '(lambda (a b) (> (nth 0 a) (nth 0 b)))))  ; 顶→底排序
+        (setq total (length lyr-sorted) seq 0)
+        (foreach lyr lyr-sorted
+          (setq seq (1+ seq)
+                zone (nth 10 lyr)
+                no (- total (1- seq))                ; 顶层=总层数，底层=1
+                thick (nth 2 lyr)
+                elev (nth 0 lyr)
+                xl (nth 8 lyr) xr (nth 9 lyr))        ; 层顶左/右 X
+          ;; 左侧（偏距为负）
+          (ljfc-write-line fp
+            (list sta
+              (ljfc-fmt (- xl cx) 2 0)
+              (ljfc-fmt elev 2 0)
+              (ljfc-fmt thick 2 0)
+              (strcat "第" (itoa no) "层")
+              (strcat (itoa zone) "区") "" ""))
+          ;; 右侧（偏距为正）
+          (ljfc-write-line fp
+            (list sta
+              (ljfc-fmt (- xr cx) 2 0)
+              (ljfc-fmt elev 2 0)
+              (ljfc-fmt thick 2 0)
+              (strcat "第" (itoa no) "层")
+              (strcat (itoa zone) "区") "" ""))
+        )
+      )
+      (close fp)
+    )
+  )
+
   (princ (strcat "\n  成果表已导出至: " dir))
 )
 
@@ -1190,6 +1301,7 @@
   (ljfc-set-tile "t_ground_layer" (ljfc-cfg 'ground-layer))
   (ljfc-set-tile "t_elev_layer" (ljfc-cfg 'elev-layer))
   (ljfc-set-tile "t_sta_layer" (ljfc-cfg 'sta-layer))
+  (ljfc-set-tile "t_mid_layer" (ljfc-cfg 'mid-layer))
   (ljfc-set-tile "t_sta_radius" (rtos (ljfc-cfg 'sta-radius) 2 1))
 )
 
@@ -1198,6 +1310,7 @@
   (ljfc-cfg-set 'ground-layer (ljfc-trim (get_tile "t_ground_layer")))
   (ljfc-cfg-set 'elev-layer (ljfc-trim (get_tile "t_elev_layer")))
   (ljfc-cfg-set 'sta-layer (ljfc-trim (get_tile "t_sta_layer")))
+  (ljfc-cfg-set 'mid-layer (ljfc-trim (get_tile "t_mid_layer")))
   (setq r (ljfc-num (get_tile "t_sta_radius")))
   (if r (ljfc-cfg-set 'sta-radius r))
 )
@@ -1286,19 +1399,21 @@
         (ljfc-load-recognize)
         ;; 拾取按钮：先保存当前输入（避免重开对话框时丢失），再退出对话框到命令行拾取
         ;; 不能在 start_dialog 期间直接 entsel —— 模态对话框会阻塞命令行交互
-        (action_tile "btn_pick_top"    "(ljfc-read-recognize) (done_dialog 10)")
-        (action_tile "btn_pick_ground" "(ljfc-read-recognize) (done_dialog 11)")
-        (action_tile "btn_pick_elev"   "(ljfc-read-recognize) (done_dialog 12)")
-        (action_tile "btn_pick_sta"    "(ljfc-read-recognize) (done_dialog 13)")
-        (action_tile "accept" "(ljfc-read-recognize) (done_dialog 1)")
-        (action_tile "cancel" "(done_dialog 0)")
-        (setq r (start_dialog))
-        (cond
-          ((= r 10) (ljfc-pick-layer-apply 'top-layer))
-          ((= r 11) (ljfc-pick-layer-apply 'ground-layer))
-          ((= r 12) (ljfc-pick-layer-apply 'elev-layer))
-          ((= r 13) (ljfc-pick-layer-apply 'sta-layer))
-        )
+      (action_tile "btn_pick_top"    "(ljfc-read-recognize) (done_dialog 10)")
+      (action_tile "btn_pick_ground" "(ljfc-read-recognize) (done_dialog 11)")
+      (action_tile "btn_pick_elev"   "(ljfc-read-recognize) (done_dialog 12)")
+      (action_tile "btn_pick_sta"    "(ljfc-read-recognize) (done_dialog 13)")
+      (action_tile "btn_pick_mid"    "(ljfc-read-recognize) (done_dialog 14)")
+      (action_tile "accept" "(ljfc-read-recognize) (done_dialog 1)")
+      (action_tile "cancel" "(done_dialog 0)")
+      (setq r (start_dialog))
+      (cond
+        ((= r 10) (ljfc-pick-layer-apply 'top-layer))
+        ((= r 11) (ljfc-pick-layer-apply 'ground-layer))
+        ((= r 12) (ljfc-pick-layer-apply 'elev-layer))
+        ((= r 13) (ljfc-pick-layer-apply 'sta-layer))
+        ((= r 14) (ljfc-pick-layer-apply 'mid-layer))
+      )
       )
       (setq r -1)
     )
@@ -1347,7 +1462,8 @@
       (cons 'text-h 0.3) (cons 'do-draw 1) (cons 'do-annotate 1) (cons 'do-export 1)
       (cons 'batch 1) (cons 'multi-mode 0) (cons 'deduct 1) (cons 'deduct-layer "挡墙块")
       (cons 'top-layer "") (cons 'ground-layer "") (cons 'elev-layer "") (cons 'sta-layer "")
-      (cons 'sta-radius 15.0) (cons 'random 0) (cons 'rand-min 0.25) (cons 'rand-max 0.3)
+      (cons 'mid-layer "") (cons 'sta-radius 15.0)
+      (cons 'random 0) (cons 'rand-min 0.25) (cons 'rand-max 0.3)
       (cons 'lno-mode 0) (cons 'top-no 20) (cons 'bot-no 1) (cons 'modify93 0)
       (cons 'first-top nil) (cons 'first-bot nil) (cons 'first-no 1)
     )
@@ -1393,13 +1509,14 @@
 )
 ;;; ==================== 处理单个断面 ====================
 ;;; 处理单个断面：sec = (顶面顶点 地面顶点 设计顶标高 桩号)
-(defun ljfc-process-section (sec idx / top-verts ground-verts elev station
+(defun ljfc-process-section (sec idx / top-verts ground-verts elev station midx
                              verts ys ytop ybot bands layers cx deduct-polys
                              start-no results)
   (setq top-verts (nth 0 sec)
         ground-verts (nth 1 sec)
         elev (nth 2 sec)
         station (nth 3 sec)
+        midx (nth 4 sec)
   )
   (if (and top-verts (>= (length top-verts) 2))
     (progn
@@ -1414,7 +1531,8 @@
       ;; 首层填筑设置：覆盖顶/底高程
       (if (ljfc-cfg 'first-top) (setq ytop (ljfc-cfg 'first-top)))
       (if (ljfc-cfg 'first-bot) (setq ybot (ljfc-cfg 'first-bot)))
-      (setq cx (ljfc-center-x top-verts))
+      ;; ⑤中桩 X：优先用识别到的道路中线，否则回退顶面顶点均值
+      (setq cx (if midx midx (ljfc-center-x top-verts)))
       ;; ④桩号：识别不到按序号+中线起始里程推算
       (if (null station)
         (setq station (ljfc-next-station
@@ -1463,9 +1581,18 @@
         )
       )
       (setq results (list station layers verts cx))
-      (princ (strcat "\n  [" station "] " (itoa (length layers)) " 层，面积 "
+      ;; 诊断：地面线有无、中桩来源、层数——便于定位"不画线"问题
+      (princ (strcat "\n  [" station "] 地面线:"
+                     (if ground-verts "已识别" "未识别(用顶面闭合)")
+                     " 中桩:" (if midx "中线" "顶面均值")
+                     " 顶点:" (itoa (length verts))
+                     " 层:" (itoa (length layers))
+                     " 面积:"
                      (ljfc-fmt (apply '+ (mapcar '(lambda (L) (nth 5 L)) layers))
                                (ljfc-cfg 'dec-area) (ljfc-cfg 'nozero)) " m2"))
+      (if (= (length layers) 0)
+        (princ "\n    [警告] 层数为0：检查层厚配置与顶面线是否为闭合断面")
+      )
     )
     (princ "\n  [警告] 断面顶点不足，已跳过")
   )

@@ -173,7 +173,7 @@ ljfc_main : dialog {
 // ---------- 识别 / 图层设置 ----------
 ljfc_recognize : dialog {
     label = "识别 / 图层设置";
-    : text { label = "识别顺序：①设计顶面线 → ②原地面线 → ③设计顶标高 → ④里程桩号"; }
+    : text { label = "识别顺序：①设计顶面线 → ②原地面线 → ③设计顶标高 → ④里程桩号 → ⑤道路中线"; }
     : boxed_column {
         label = " 【①设计顶面多段线】 ";
         : row {
@@ -202,6 +202,15 @@ ljfc_recognize : dialog {
             : edit_box { key = "t_sta_layer"; edit_width = 20; value = ""; }
             : button { key = "btn_pick_sta"; label = "拾取"; width = 8; }
         }
+    }
+    : boxed_column {
+        label = " 【⑤道路中线（偏距基准）】 ";
+        : row {
+            : text { label = "中线图层:"; width = 16; fixed_width = true; }
+            : edit_box { key = "t_mid_layer"; edit_width = 20; value = ""; }
+            : button { key = "btn_pick_mid"; label = "拾取"; width = 8; }
+        }
+        : text { label = "中线作为中桩(偏距0点)；留空则用顶面线顶点均值"; }
     }
     : boxed_column {
         label = " 【识别参数】 ";
