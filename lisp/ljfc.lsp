@@ -1,8 +1,9 @@
 ;;; ============================================================
-;;; LJFC.LSP —— 路基分层插件 V7.2（QTOOLS 操作复刻版）
+;;; LJFC.LSP —— 路基横断面分层插件 V8.0（分层工具3.0/3.3 界面复刻版）
 ;;; 命令：LJFC 或 DM
-;;; 操作流程与 QTools.路基分层 V7.2 一致：
-;;;   批量识别断面 → 区域扣除 → 分区层厚设置 → 绘制分层线 → 自动标注 → 导出成果表
+;;; 界面/操作与「横断面路基分层3.3」一致：
+;;;   分层线设置 → 数据导出设置 → 画分层线/参照线分层/提取数据/出资料
+;;;   新增：93区自定义分层（半角逗号分隔 cm 层厚序列）
 ;;; 依赖：同目录 ljfc.dcl
 ;;; ============================================================
 
@@ -12,13 +13,14 @@
 (setq *ljfc-cfg*
   (list
     (cons 'mode         1)
+    ;; 分区默认层厚（m）——与断面参考图一致：96区4层红 / 94区3层蓝 / 93区绿
     (cons 'z96          "0.2+0.2+0.2+0.2")
     (cons 'z95          "")
-    (cons 'z94          "0.25+0.25+0.25")
-    (cons 'z93          "0.3")
+    (cons 'z94          "0.23+0.23+0.24")
+    (cons 'z93          "0.25")
     (cons 'c96          1)
     (cons 'c95          6)
-    (cons 'c94          2)
+    (cons 'c94          5)
     (cons 'c93          3)
     (cons 'align        1)
     (cons 'text-color   4)
@@ -45,27 +47,50 @@
     (cons 'do-draw      1)
     (cons 'do-annotate  1)
     (cons 'do-export    1)
-    ;; V7.2 新增
-    (cons 'batch        1)     ; 批量多断面图
-    (cons 'multi-mode   0)     ; 同断面多区域：0=各区域独立分层
-    (cons 'deduct       1)     ; 扣除挡墙等闭合区域
+    ;; V7.2 识别/扣除（保留在二级设置里）
+    (cons 'batch        1)
+    (cons 'multi-mode   0)
+    (cons 'deduct       1)
     (cons 'deduct-layer "挡墙块")
-    (cons 'top-layer    "")    ; ①设计顶面多段线图层
-    (cons 'ground-layer "")    ; ②原地面线图层
-    (cons 'elev-layer   "")    ; ③设计顶标高文字图层
-    (cons 'sta-layer    "")    ; ④里程桩号文字图层
-    (cons 'mid-layer    "")    ; ⑤道路中线图层（偏距基准，中桩X）
-    (cons 'sta-radius   15.0)  ; 文字识别半径
-    (cons 'random       0)     ; 区间随机厚度
+    (cons 'top-layer    "")
+    (cons 'ground-layer "")
+    (cons 'elev-layer   "")
+    (cons 'sta-layer    "")
+    (cons 'mid-layer    "")
+    (cons 'sta-radius   15.0)
+    (cons 'random       0)
     (cons 'rand-min     0.25)
     (cons 'rand-max     0.3)
-    (cons 'lno-mode     0)     ; 93区层号：0=自动 1=指定顶层 2=指定底层
+    (cons 'lno-mode     0)
     (cons 'top-no       20)
     (cons 'bot-no       1)
     (cons 'modify93     0)
-    (cons 'first-top    nil)   ; 首层顶高程
-    (cons 'first-bot    nil)   ; 首层底高程
+    (cons 'first-top    nil)
+    (cons 'first-bot    nil)
     (cons 'first-no     1)
+    ;; V8.0 分层工具3.0/3.3 界面参数
+    (cons 'slope-mode   1)      ; 1=横坡双面坡 2=横坡单面坡
+    (cons 'slope-l      -2.0)   ; 左幅坡度
+    (cons 'slope-r      -2.0)   ; 右幅坡度
+    (cons 'plot-x       1.0)    ; 横向比例
+    (cons 'plot-y       1.0)    ; 纵向比例
+    (cons 'z93cm        25.0)   ; 93区层厚(cm)
+    (cons 'struct       0.68)   ; 需扣除的路面结构层厚(m)，分层从路基顶开始
+    (cons 'custom96     0)
+    (cons 'c96-list     "20,20,20,20")
+    (cons 'custom94     0)
+    (cons 'c94-list     "23,23,24")
+    (cons 'custom93     0)      ; ★ 93区自定义分层开关
+    (cons 'c93-list     "25,25,25,25")  ; ★ 93区自定义层厚序列(cm)
+    (cons 'midoff-on    1)      ; 参照距路中偏距开关
+    (cons 'midoff       0.0)    ; 参照距路中偏距（左负右正）
+    (cons 'keepref      1)      ; 保存参照线对象
+    (cons 'uniform      0)      ; 统一层厚分层：所有分区按93区层厚
+    (cons 'zone-export  0)      ; 数据导出区：0所有 1=96 2=94 3=93
+    (cons 'max93        0)      ; 本段落93区最大层数，0=不限
+    (cons 'singlepick   0)      ; 单选方式选择分层线
+    (cons 'bylayer      1)      ; 图层为分层线（按区建图层）
+    (cons 'run-mode     0)      ; 0画分层线 1参照线分层 2提取数据 3出资料
   )
 )
 
@@ -209,6 +234,31 @@
   (reverse out)
 )
 
+;;; ---------- 自定义层厚序列（cm，半角逗号分隔） ----------
+;;; "20,20,20,20" -> (0.2 0.2 0.2 0.2)
+;;; "25*4+20"     -> (0.25 0.25 0.25 0.25 0.2)  支持乘数写法
+;;; 全角逗号也兼容，避免中英文输入法混用导致解析为空
+(defun ljfc-cm-to-plus (s / i ch out)
+  (setq out "" i 1)
+  (while (<= i (strlen s))
+    (setq ch (substr s i 1))
+    (if (or (= ch ",") (= ch "，") (= ch ";") (= ch "；") (= ch " "))
+      (setq out (strcat out "+"))
+      (setq out (strcat out ch))
+    )
+    (setq i (1+ i))
+  )
+  out
+)
+
+(defun ljfc-parse-cm (s / out)
+  (setq out
+    (mapcar '(lambda (v) (/ v 100.0))
+            (ljfc-parse-thicks (ljfc-cm-to-plus s)))
+  )
+  out
+)
+
 ;;; ---------- 多段线顶点提取（ActiveX，兼容 LWPOLYLINE/POLYLINE） ----------
 (defun ljfc-get-vertices (ename / obj typ coords flat verts i step)
   (setq typ (cdr (assoc 0 (entget ename))))
@@ -269,17 +319,38 @@
 
 ;;; ---------- 分区层带构建：自上而下 96→95→94→93 ----------
 ;;; 每条带：(顶高程 底高程 层厚 区号 颜色号)
+;;; V8.0：支持结构层厚扣除、96/94/93 区自定义 cm 层厚序列、
+;;;       统一层厚分层、93区最大层数限制
 (defun ljfc-build-bands (y-top y-bot / bands y t96 t95 t94 t93 c96 c95 c94 c93
-                         l96 l95 l94 seq thick d z)
+                         l96 l95 l94 l93 seq thick d struct uniform max93 n93 last93)
   (setq y y-top bands nil
         t96 (ljfc-cfg 'z96) t95 (ljfc-cfg 'z95)
         t94 (ljfc-cfg 'z94) t93 (ljfc-cfg 'z93)
         c96 (ljfc-cfg 'c96) c95 (ljfc-cfg 'c95)
         c94 (ljfc-cfg 'c94) c93 (ljfc-cfg 'c93)
-        l96 (ljfc-parse-thicks t96)
-        l95 (ljfc-parse-thicks t95)
-        l94 (ljfc-parse-thicks t94)
+        struct (ljfc-cfg 'struct)
+        uniform (ljfc-cfg 'uniform)
+        max93 (ljfc-cfg 'max93)
   )
+  ;; 结构层厚 = 需要扣除的路面结构层厚度，分层从路基顶开始
+  (if (and struct (> struct 1e-9))
+    (setq y (if (> (- y struct) y-bot) (- y struct) y-bot))
+  )
+  ;; 各区层厚序列（m）；自定义开关打开时用 cm 序列
+  (setq l96 (if (= (ljfc-cfg 'custom96) 1)
+              (ljfc-parse-cm (ljfc-cfg 'c96-list))
+              (ljfc-parse-thicks t96))
+        l95 (ljfc-parse-thicks t95)
+        l94 (if (= (ljfc-cfg 'custom94) 1)
+              (ljfc-parse-cm (ljfc-cfg 'c94-list))
+              (ljfc-parse-thicks t94))
+        ;; ★ 93区自定义分层
+        l93 (if (= (ljfc-cfg 'custom93) 1)
+              (ljfc-parse-cm (ljfc-cfg 'c93-list))
+              nil)
+  )
+  ;; 统一层厚分层：所有分区按 93 区层厚分层
+  (if (= uniform 1) (setq l96 nil l95 nil l94 nil l93 nil))
   ;; 96 区
   (if l96
     (progn
@@ -316,13 +387,27 @@
       )
     )
   )
-  ;; 93 区：固定层厚重复至地面线
+  ;; 93 区：自定义序列优先，序列用完按末层厚续分；否则按 93区层厚 重复
   (setq thick (car (ljfc-parse-thicks t93)))
-  (if (null thick) (setq thick 0.3))
+  (if (null thick)
+    (setq thick (/ (if (ljfc-cfg 'z93cm) (ljfc-cfg 'z93cm) 25.0) 100.0))
+  )
+  (if (<= thick 1e-9) (setq thick 0.25))
+  (setq seq l93 n93 0 last93 thick)
   (while (> (- y y-bot) 1e-9)
+    (if seq
+      (setq thick (car seq) last93 thick seq (cdr seq))
+      (setq thick (if l93 last93 thick))
+    )
+    ;; 93区最大层数：最后一层自动补足到地面线，不留空隙
+    (if (and (> max93 0) (>= n93 (1- max93)))
+      (setq thick (- y y-bot))
+    )
     (setq d (if (> thick (- y y-bot)) (- y y-bot) thick))
+    (if (<= d 1e-9) (setq d (- y y-bot)))
     (setq bands (cons (list y (- y d) d 93 c93) bands))
-    (setq y (- y d))
+    (setq y (- y d) n93 (1+ n93))
+    (if (and (> max93 0) (>= n93 max93)) (setq y y-bot))
   )
   (reverse bands)
 )
@@ -393,22 +478,56 @@
 )
 
 ;;; ---------- 绘制分层线（按区颜色，支持有效段裁剪） ----------
-(defun ljfc-draw-lines (layers lay / lyr segs seg)
+;;; 「图层为分层线」勾选时按区建图层 LJFC-LINE-96/94/93，便于按图层选取
+(defun ljfc-draw-lines (layers lay / lyr segs seg lay2)
   (foreach lyr layers
     (setq segs (nth 12 lyr))
     (if (null segs)
       (setq segs (list (list (nth 6 lyr) (nth 7 lyr))))
     )
+    (setq lay2 (if (= (ljfc-cfg 'bylayer) 1)
+                 (strcat lay "-" (itoa (nth 10 lyr)))
+                 lay)
+    )
+    (ljfc-ensure-layer lay2 (nth 11 lyr))
     (foreach seg segs
       (entmakex
         (list
           '(0 . "LINE")
-          (cons 8 lay)
+          (cons 8 lay2)
           (cons 62 (nth 11 lyr))
           (list 10 (car seg) (nth 1 lyr) 0.0)
           (list 11 (cadr seg) (nth 1 lyr) 0.0)
         )
       )
+    )
+  )
+)
+
+;;; ---------- 参照线对象（保存参照线对象） ----------
+(defun ljfc-draw-refline (cx ytop ybot / pad)
+  (setq pad (* 0.06 (- ytop ybot)))
+  (if (<= pad 0.0) (setq pad 0.5))
+  (ljfc-ensure-layer "LJFC-REF" 8)
+  (entmakex
+    (list '(0 . "LINE") '(8 . "LJFC-REF") '(62 . 8) '(6 . "DASHED")
+          (list 10 cx (+ ytop pad) 0.0)
+          (list 11 cx (- ybot pad) 0.0))
+  )
+)
+
+;;; ---------- 数据导出区过滤 ----------
+;;; zone-export: 0=所有区 1=96区 2=94区 3=93区
+(defun ljfc-filter-zone (layers / zm zs out lyr)
+  (setq zm (ljfc-cfg 'zone-export))
+  (if (= zm 0)
+    layers
+    (progn
+      (setq zs (nth (1- zm) '(96 94 93)) out nil)
+      (foreach lyr layers
+        (if (= (nth 10 lyr) zs) (setq out (cons lyr out)))
+      )
+      (reverse out)
     )
   )
 )
@@ -536,7 +655,8 @@
   (if (and (/= layer ""))
     (progn
       (setq ss (ssget "X"
-        (list '(0 . "LWPOLYLINE,POLYLINE") (cons 8 layer))))
+        (list (cons 0 (if typ-filter typ-filter "LINE,LWPOLYLINE,POLYLINE"))
+              (cons 8 layer))))
       (if ss
         (progn
           (setq i 0)
@@ -1181,121 +1301,94 @@
 ;;; ==================== 对话框 ====================
 (defun ljfc-set-tile (key val) (if (set_tile key val) t))
 
-(defun ljfc-load-main (/ al)
-  (set_tile "cb_batch" (itoa (ljfc-cfg 'batch)))
-  (start_list "pop_multi")
-  (add_list "各区域独立分层")
-  (add_list "整体统一分层")
-  (end_list)
-  (set_tile "pop_multi" (itoa (ljfc-cfg 'multi-mode)))
-  (set_tile "cb_deduct" (itoa (ljfc-cfg 'deduct)))
-  (ljfc-set-tile "t_deduct_layer" (ljfc-cfg 'deduct-layer))
-  (set_tile "rb_mode1" (if (= (ljfc-cfg 'mode) 1) "1" "0"))
-  (set_tile "rb_mode2" (if (= (ljfc-cfg 'mode) 2) "1" "0"))
-  (ljfc-set-tile "t96" (ljfc-cfg 'z96))
-  (ljfc-set-tile "t95" (ljfc-cfg 'z95))
-  (ljfc-set-tile "t94" (ljfc-cfg 'z94))
-  (ljfc-set-tile "t93" (ljfc-cfg 'z93))
-  (ljfc-set-tile "c96" (itoa (ljfc-cfg 'c96)))
-  (ljfc-set-tile "c95" (itoa (ljfc-cfg 'c95)))
-  (ljfc-set-tile "c94" (itoa (ljfc-cfg 'c94)))
-  (ljfc-set-tile "c93" (itoa (ljfc-cfg 'c93)))
-  (set_tile "cb_random" (itoa (ljfc-cfg 'random)))
-  (ljfc-set-tile "t_rand_min" (rtos (ljfc-cfg 'rand-min) 2 3))
-  (ljfc-set-tile "t_rand_max" (rtos (ljfc-cfg 'rand-max) 2 3))
-  ;; 93区层号三模式
-  (set_tile "rb_lno_auto" (if (= (ljfc-cfg 'lno-mode) 0) "1" "0"))
-  (set_tile "rb_lno_top"  (if (= (ljfc-cfg 'lno-mode) 1) "1" "0"))
-  (set_tile "rb_lno_bot"  (if (= (ljfc-cfg 'lno-mode) 2) "1" "0"))
-  (ljfc-set-tile "t_top_no" (itoa (ljfc-cfg 'top-no)))
-  (ljfc-set-tile "t_bot_no" (itoa (ljfc-cfg 'bot-no)))
-  (set_tile "cb_modify93" (itoa (ljfc-cfg 'modify93)))
-  ;; 其他参数
-  (start_list "pop_align")
-  (foreach al *ljfc-align-label* (add_list al))
-  (end_list)
-  (set_tile "pop_align" (itoa (ljfc-cfg 'align)))
-  (ljfc-set-tile "t_text_color" (itoa (ljfc-cfg 'text-color)))
-  (ljfc-set-tile "t_scale_x" (rtos (ljfc-cfg 'scale-x) 2 4))
-  (ljfc-set-tile "t_scale_y" (rtos (ljfc-cfg 'scale-y) 2 4))
-  (ljfc-set-tile "t_dec_off" (itoa (ljfc-cfg 'dec-off)))
-  (ljfc-set-tile "t_dec_elev" (itoa (ljfc-cfg 'dec-elev)))
-  (ljfc-set-tile "t_dec_coord" (itoa (ljfc-cfg 'dec-coord)))
-  (ljfc-set-tile "t_sta_start" (rtos (ljfc-cfg 'sta-start) 2 3))
-  (ljfc-set-tile "t_dec_area" (itoa (ljfc-cfg 'dec-area)))
-  (ljfc-set-tile "t_outdir" (ljfc-cfg 'outdir))
-  (set_tile "cb_range" (itoa (ljfc-cfg 'do-range)))
-  (set_tile "cb_coord" (itoa (ljfc-cfg 'do-coord)))
-  (set_tile "cb_area"  (itoa (ljfc-cfg 'do-area)))
-  (set_tile "cb_append" (itoa (ljfc-cfg 'append)))
-  (set_tile "cb_midang" (itoa (ljfc-cfg 'midang)))
-  (set_tile "cb_nozero" (itoa (ljfc-cfg 'nozero)))
-  (set_tile "cb_export" (itoa (ljfc-cfg 'do-export)))
+(defun ljfc-load-main ()
+  ;; 横坡
+  (set_tile "rb_slope2" (if (= (ljfc-cfg 'slope-mode) 1) "1" "0"))
+  (set_tile "rb_slope1" (if (= (ljfc-cfg 'slope-mode) 2) "1" "0"))
+  (ljfc-set-tile "t_slope_l" (rtos (ljfc-cfg 'slope-l) 2 2))
+  (ljfc-set-tile "t_slope_r" (rtos (ljfc-cfg 'slope-r) 2 2))
+  (ljfc-set-tile "t_scale_x" (rtos (ljfc-cfg 'plot-x) 2 4))
+  (ljfc-set-tile "t_scale_y" (rtos (ljfc-cfg 'plot-y) 2 4))
+  ;; 93区层厚 / 结构层厚
+  (ljfc-set-tile "t93cm" (rtos (ljfc-cfg 'z93cm) 2 2))
+  (ljfc-set-tile "t_struct" (rtos (ljfc-cfg 'struct) 2 3))
+  ;; 自定义 96/94/93 区层厚（cm，半角逗号分隔）
+  (set_tile "cb_c96" (itoa (ljfc-cfg 'custom96)))
+  (ljfc-set-tile "t_c96" (ljfc-cfg 'c96-list))
+  (set_tile "cb_c94" (itoa (ljfc-cfg 'custom94)))
+  (ljfc-set-tile "t_c94" (ljfc-cfg 'c94-list))
+  (set_tile "cb_c93" (itoa (ljfc-cfg 'custom93)))
+  (ljfc-set-tile "t_c93" (ljfc-cfg 'c93-list))
+  ;; 参照偏距 / 参照线 / 统一层厚
+  (set_tile "cb_midoff" (itoa (ljfc-cfg 'midoff-on)))
+  (ljfc-set-tile "t_midoff" (rtos (ljfc-cfg 'midoff) 2 3))
+  (set_tile "cb_keepref" (itoa (ljfc-cfg 'keepref)))
+  (set_tile "cb_uniform" (itoa (ljfc-cfg 'uniform)))
+  ;; 数据导出设置
+  (set_tile "rb_zone_all" (if (= (ljfc-cfg 'zone-export) 0) "1" "0"))
+  (set_tile "rb_zone_96"  (if (= (ljfc-cfg 'zone-export) 1) "1" "0"))
+  (set_tile "rb_zone_94"  (if (= (ljfc-cfg 'zone-export) 2) "1" "0"))
+  (set_tile "rb_zone_93"  (if (= (ljfc-cfg 'zone-export) 3) "1" "0"))
+  (ljfc-set-tile "t_max93" (if (> (ljfc-cfg 'max93) 0)
+                             (itoa (ljfc-cfg 'max93)) ""))
+  (set_tile "cb_singlepick" (itoa (ljfc-cfg 'singlepick)))
+  (set_tile "cb_bylayer"    (itoa (ljfc-cfg 'bylayer)))
 )
 
-(defun ljfc-read-main (/ mode z96 z95 z94 z93 c96 c95 c94 c93 al rmin rmax)
-  (setq mode (if (= (get_tile "rb_mode2") "1") 2 1)
-        z96 (ljfc-trim (get_tile "t96"))
-        z95 (ljfc-trim (get_tile "t95"))
-        z94 (ljfc-trim (get_tile "t94"))
-        z93 (ljfc-trim (get_tile "t93"))
-        c96 (ljfc-int (get_tile "c96") 1)
-        c95 (ljfc-int (get_tile "c95") 6)
-        c94 (ljfc-int (get_tile "c94") 2)
-        c93 (ljfc-int (get_tile "c93") 3)
-        al  (atoi (get_tile "pop_align"))
-        rmin (ljfc-num (get_tile "t_rand_min"))
-        rmax (ljfc-num (get_tile "t_rand_max"))
-  )
-  ;; 不能在对话框回调里用 alert 弹第二个模态框，改为命令行提示
-  (if (and (= z96 "") (= z95 "") (= z94 "") (= z93 ""))
+(defun ljfc-read-main (/ v cm)
+  (ljfc-cfg-set 'slope-mode (if (= (get_tile "rb_slope1") "1") 2 1))
+  (setq v (ljfc-num (get_tile "t_slope_l")))
+  (if v (ljfc-cfg-set 'slope-l v))
+  (setq v (ljfc-num (get_tile "t_slope_r")))
+  (if v (ljfc-cfg-set 'slope-r v))
+  (setq v (ljfc-num (get_tile "t_scale_x")))
+  (if (and v (> v 1e-9)) (ljfc-cfg-set 'plot-x v))
+  (setq v (ljfc-num (get_tile "t_scale_y")))
+  (if (and v (> v 1e-9)) (ljfc-cfg-set 'plot-y v))
+  ;; 93区层厚 cm -> m
+  (setq cm (ljfc-num (get_tile "t93cm")))
+  (if (and cm (> cm 1e-9))
     (progn
-      (princ "\n  [提示] 未填写分区层厚，93区已按默认 0.3m 处理。")
-      (setq z93 "0.3")
+      (ljfc-cfg-set 'z93cm cm)
+      (ljfc-cfg-set 'z93 (rtos (/ cm 100.0) 2 4))
     )
   )
-  (ljfc-cfg-set 'mode mode)
-  (ljfc-cfg-set 'z96 z96)
-  (ljfc-cfg-set 'z95 z95)
-  (ljfc-cfg-set 'z94 z94)
-  (ljfc-cfg-set 'z93 z93)
-  (ljfc-cfg-set 'c96 c96)
-  (ljfc-cfg-set 'c95 c95)
-  (ljfc-cfg-set 'c94 c94)
-  (ljfc-cfg-set 'c93 c93)
-  (ljfc-cfg-set 'align (if (and (>= al 0) (<= al 8)) al 1))
-  (ljfc-cfg-set 'text-color (ljfc-int (get_tile "t_text_color") 4))
-  (ljfc-cfg-set 'scale-x (ljfc-num (get_tile "t_scale_x")))
-  (ljfc-cfg-set 'scale-y (ljfc-num (get_tile "t_scale_y")))
-  (ljfc-cfg-set 'dec-off (ljfc-int (get_tile "t_dec_off") 3))
-  (ljfc-cfg-set 'dec-elev (ljfc-int (get_tile "t_dec_elev") 3))
-  (ljfc-cfg-set 'dec-coord (ljfc-int (get_tile "t_dec_coord") 3))
-  (ljfc-cfg-set 'sta-start (ljfc-num (get_tile "t_sta_start")))
-  (ljfc-cfg-set 'dec-area (ljfc-int (get_tile "t_dec_area") 3))
-  (ljfc-cfg-set 'outdir (ljfc-trim (get_tile "t_outdir")))
-  (ljfc-cfg-set 'do-range (atoi (get_tile "cb_range")))
-  (ljfc-cfg-set 'do-coord (atoi (get_tile "cb_coord")))
-  (ljfc-cfg-set 'do-area  (atoi (get_tile "cb_area")))
-  (ljfc-cfg-set 'append  (atoi (get_tile "cb_append")))
-  (ljfc-cfg-set 'midang  (atoi (get_tile "cb_midang")))
-  (ljfc-cfg-set 'nozero  (atoi (get_tile "cb_nozero")))
-  (ljfc-cfg-set 'do-export (atoi (get_tile "cb_export")))
-  ;; V7.2
-  (ljfc-cfg-set 'batch (atoi (get_tile "cb_batch")))
-  (ljfc-cfg-set 'multi-mode (atoi (get_tile "pop_multi")))
-  (ljfc-cfg-set 'deduct (atoi (get_tile "cb_deduct")))
-  (ljfc-cfg-set 'deduct-layer (ljfc-trim (get_tile "t_deduct_layer")))
-  (ljfc-cfg-set 'random (atoi (get_tile "cb_random")))
-  (if rmin (ljfc-cfg-set 'rand-min rmin))
-  (if rmax (ljfc-cfg-set 'rand-max rmax))
-  (cond
-    ((= (get_tile "rb_lno_top") "1") (ljfc-cfg-set 'lno-mode 1))
-    ((= (get_tile "rb_lno_bot") "1") (ljfc-cfg-set 'lno-mode 2))
-    (T (ljfc-cfg-set 'lno-mode 0))
+  (setq v (ljfc-num (get_tile "t_struct")))
+  (if (and v (>= v 0.0)) (ljfc-cfg-set 'struct v))
+  ;; 自定义层厚序列
+  (ljfc-cfg-set 'custom96 (atoi (get_tile "cb_c96")))
+  (ljfc-cfg-set 'c96-list (ljfc-trim (get_tile "t_c96")))
+  (ljfc-cfg-set 'custom94 (atoi (get_tile "cb_c94")))
+  (ljfc-cfg-set 'c94-list (ljfc-trim (get_tile "t_c94")))
+  (ljfc-cfg-set 'custom93 (atoi (get_tile "cb_c93")))
+  (ljfc-cfg-set 'c93-list (ljfc-trim (get_tile "t_c93")))
+  ;; 自定义93区开启但序列为空时给出命令行提示，并回落到93区层厚
+  (if (and (= (ljfc-cfg 'custom93) 1)
+           (null (ljfc-parse-cm (ljfc-cfg 'c93-list))))
+    (progn
+      (princ "\n  [提示] 自定义93区层厚序列为空，已按 93区层厚 均分。")
+      (ljfc-cfg-set 'custom93 0)
+    )
   )
-  (ljfc-cfg-set 'top-no (ljfc-int (get_tile "t_top_no") 20))
-  (ljfc-cfg-set 'bot-no (ljfc-int (get_tile "t_bot_no") 1))
-  (ljfc-cfg-set 'modify93 (atoi (get_tile "cb_modify93")))
+  ;; 参照偏距 / 参照线 / 统一层厚
+  (ljfc-cfg-set 'midoff-on (atoi (get_tile "cb_midoff")))
+  (setq v (ljfc-num (get_tile "t_midoff")))
+  (if v (ljfc-cfg-set 'midoff v))
+  (ljfc-cfg-set 'keepref (atoi (get_tile "cb_keepref")))
+  (ljfc-cfg-set 'uniform (atoi (get_tile "cb_uniform")))
+  ;; 数据导出设置
+  (ljfc-cfg-set 'zone-export
+    (cond
+      ((= (get_tile "rb_zone_96") "1") 1)
+      ((= (get_tile "rb_zone_94") "1") 2)
+      ((= (get_tile "rb_zone_93") "1") 3)
+      (T 0)
+    )
+  )
+  (setq v (ljfc-int (get_tile "t_max93") 0))
+  (ljfc-cfg-set 'max93 (if (> v 0) v 0))
+  (ljfc-cfg-set 'singlepick (atoi (get_tile "cb_singlepick")))
+  (ljfc-cfg-set 'bylayer    (atoi (get_tile "cb_bylayer")))
 )
 
 (defun ljfc-load-output ()
@@ -1478,9 +1571,9 @@
 (defun ljfc-reset-defaults (/)
   (setq *ljfc-cfg*
     (list
-      (cons 'mode 1) (cons 'z96 "0.3*2+0.2") (cons 'z95 "")
-      (cons 'z94 "0.2*2+0.3") (cons 'z93 "0.3")
-      (cons 'c96 1) (cons 'c95 6) (cons 'c94 2) (cons 'c93 3)
+      (cons 'mode 1) (cons 'z96 "0.2+0.2+0.2+0.2") (cons 'z95 "")
+      (cons 'z94 "0.23+0.23+0.24") (cons 'z93 "0.25")
+      (cons 'c96 1) (cons 'c95 6) (cons 'c94 5) (cons 'c93 3)
       (cons 'align 1) (cons 'text-color 4)
       (cons 'scale-x 1000.0) (cons 'scale-y 1000.0)
       (cons 'dec-off 3) (cons 'dec-elev 3) (cons 'start-layer 1)
@@ -1496,6 +1589,17 @@
       (cons 'random 0) (cons 'rand-min 0.25) (cons 'rand-max 0.3)
       (cons 'lno-mode 0) (cons 'top-no 20) (cons 'bot-no 1) (cons 'modify93 0)
       (cons 'first-top nil) (cons 'first-bot nil) (cons 'first-no 1)
+      ;; V8.0
+      (cons 'slope-mode 1) (cons 'slope-l -2.0) (cons 'slope-r -2.0)
+      (cons 'plot-x 1.0) (cons 'plot-y 1.0)
+      (cons 'z93cm 25.0) (cons 'struct 0.68)
+      (cons 'custom96 0) (cons 'c96-list "20,20,20,20")
+      (cons 'custom94 0) (cons 'c94-list "23,23,24")
+      (cons 'custom93 1) (cons 'c93-list "25,25,25,25")
+      (cons 'midoff-on 1) (cons 'midoff 0.0)
+      (cons 'keepref 1) (cons 'uniform 0)
+      (cons 'zone-export 0) (cons 'max93 0)
+      (cons 'singlepick 0) (cons 'bylayer 1) (cons 'run-mode 0)
     )
   )
 )
@@ -1511,17 +1615,22 @@
           (progn (setq go nil) (princ "\n  [错误] 对话框定义失败"))
           (progn
             (ljfc-load-main)
+            ;; 四个主功能按钮：先保存面板输入，再记录运行模式退出
+            (action_tile "btn_draw"     "(ljfc-read-main) (ljfc-cfg-set 'run-mode 0) (done_dialog 1)")
+            (action_tile "btn_ref"      "(ljfc-read-main) (ljfc-cfg-set 'run-mode 1) (done_dialog 1)")
+            (action_tile "btn_extract"  "(ljfc-read-main) (ljfc-cfg-set 'run-mode 2) (done_dialog 1)")
+            (action_tile "btn_data"     "(ljfc-read-main) (ljfc-cfg-set 'run-mode 3) (done_dialog 7)")
             (action_tile "btn_output"    "(ljfc-read-main) (done_dialog 2)")
             (action_tile "btn_recognize" "(ljfc-read-main) (done_dialog 4)")
             (action_tile "btn_first"     "(ljfc-read-main) (done_dialog 5)")
             (action_tile "btn_help"      "(done_dialog 3)")
             (action_tile "btn_default"   "(ljfc-reset-defaults) (done_dialog 6)")
-            (action_tile "accept" "(ljfc-read-main) (done_dialog 1)")
             (action_tile "cancel" "(done_dialog 0)")
             (setq ret (start_dialog))
             (cond
               ((= ret 1) (setq ok T  go nil))
               ((= ret 0) (setq ok nil go nil))
+              ((= ret 7) (ljfc-dialog-sub-output dcl) (setq ok T go nil))
               ((= ret 2) (ljfc-dialog-sub-output dcl))
               ((= ret 3) (ljfc-dialog-help dcl))
               ((= ret 4) (ljfc-dialog-sub-recognize dcl))
@@ -1563,6 +1672,14 @@
       (if (ljfc-cfg 'first-bot) (setq ybot (ljfc-cfg 'first-bot)))
       ;; ⑤中桩 X：优先用识别到的道路中线，否则回退顶面顶点均值
       (setq cx (if midx midx (ljfc-center-x top-verts)))
+      ;; 横坡为单面坡且未识别中线时，中桩取顶面最左点
+      (if (and (null midx) (= (ljfc-cfg 'slope-mode) 2))
+        (setq cx (apply 'min (mapcar 'car top-verts)))
+      )
+      ;; 参照距路中偏距（左负右正）
+      (if (= (ljfc-cfg 'midoff-on) 1)
+        (setq cx (+ cx (if (ljfc-cfg 'midoff) (ljfc-cfg 'midoff) 0.0)))
+      )
       ;; ④桩号：识别不到按序号+中线起始里程推算
       (if (null station)
         (setq station (ljfc-next-station
@@ -1589,22 +1706,26 @@
       (setq layers (ljfc-compute-layers verts bands deduct-polys))
       (setq layers (ljfc-number-layers layers start-no))
 
-      ;; 绘制
-      (if (= (ljfc-cfg 'do-draw) 1)
+      ;; 绘制（提取数据/出资料模式只算不画）
+      (if (and (= (ljfc-cfg 'do-draw) 1) (< (ljfc-cfg 'run-mode) 2))
         (progn
           (ljfc-ensure-layer (ljfc-cfg 'layer-line) (ljfc-cfg 'c93))
           (ljfc-draw-lines layers (ljfc-cfg 'layer-line))
         )
       )
+      ;; 参照线对象（对应断面图中中桩位置虚线）
+      (if (and (= (ljfc-cfg 'keepref) 1) (< (ljfc-cfg 'run-mode) 2))
+        (ljfc-draw-refline cx ytop ybot)
+      )
       ;; 填筑范围线（顶面线）
-      (if (= (ljfc-cfg 'do-range) 1)
+      (if (and (= (ljfc-cfg 'do-range) 1) (< (ljfc-cfg 'run-mode) 2))
         (progn
           (ljfc-ensure-layer "LJFC-RANGE" 8)
           (ljfc-draw-range top-verts "LJFC-RANGE")
         )
       )
       ;; 标注
-      (if (= (ljfc-cfg 'do-annotate) 1)
+      (if (and (= (ljfc-cfg 'do-annotate) 1) (< (ljfc-cfg 'run-mode) 2))
         (progn
           (ljfc-ensure-layer (ljfc-cfg 'layer-text) (ljfc-cfg 'text-color))
           (ljfc-annotate layers (ljfc-cfg 'layer-text) station)
@@ -1630,21 +1751,47 @@
 )
 
 ;;; ==================== 主命令 ====================
-(defun C:LJFC (/ ss i sec results res total top-layer)
-  (princ "\n=== 路基分层 V7.2（QTools 操作复刻）===")
+;;; 「图层为分层线」时统计已画好的分层线对象（提取数据/出资料模式）
+(defun ljfc-report-layer-lines (/ z n cnt)
+  (setq cnt 0)
+  (foreach z '(96 94 93 95)
+    (setq n (length (ljfc-ents-by-layer
+                      (strcat (ljfc-cfg 'layer-line) "-" (itoa z)) "LINE")))
+    (setq cnt (+ cnt n))
+  )
+  (princ (strcat "\n  分层线图层对象: " (itoa cnt) " 条（按区图层）"))
+)
+
+(defun C:LJFC (/ ss i sec results res total top-layer e export-results)
+  (princ "\n=== 路基横断面分层 V8.0（分层工具3.0/3.3 界面）===")
   (if (not (ljfc-dialog))
     (princ "\n  已取消。")
     (progn
-      ;; ①识别设计顶面多段线：按顶面图层过滤，否则框选
+      (princ (strcat "\n  运行模式: "
+        (nth (ljfc-cfg 'run-mode) '("画分层线" "参照线分层" "提取数据" "出资料"))
+        "  横向比例 1:" (rtos (ljfc-cfg 'plot-x) 2 2)
+        "  纵向比例 1:" (rtos (ljfc-cfg 'plot-y) 2 2)))
+      ;; 提取数据/出资料：先报告已有分层线对象（图层为分层线）
+      (if (and (= (ljfc-cfg 'bylayer) 1) (>= (ljfc-cfg 'run-mode) 2))
+        (ljfc-report-layer-lines)
+      )
+      ;; ①识别设计顶面多段线：单选方式 / 按图层 / 框选
       (setq top-layer (ljfc-trim (ljfc-cfg 'top-layer)))
-      (if (/= top-layer "")
-        (setq ss (ssget "X" (list '(0 . "LWPOLYLINE,POLYLINE") (cons 8 top-layer))))
-        (setq ss (ssget '((0 . "LWPOLYLINE,POLYLINE"))))
+      (cond
+        ((= (ljfc-cfg 'singlepick) 1)
+          (princ "\n请单选设计顶面多段线: ")
+          (setq e (car (entsel)))
+          (setq ss (if e (ssadd e (ssadd)) nil))
+        )
+        ((/= top-layer "")
+          (setq ss (ssget "X" (list '(0 . "LWPOLYLINE,POLYLINE") (cons 8 top-layer))))
+        )
+        (T (setq ss (ssget '((0 . "LWPOLYLINE,POLYLINE")))))
       )
       (if (null ss)
         (princ "\n  未识别到断面，请检查顶面线图层或框选断面。")
         (progn
-          ;; 按 ①②③④ 顺序识别断面
+          ;; 按 ①②③④⑤ 顺序识别断面
           (setq results nil total 0 i 0)
           (foreach sec (ljfc-recognize-sections ss)
             (setq res (ljfc-process-section sec i))
@@ -1652,8 +1799,18 @@
             (setq i (1+ i))
           )
           (setq results (reverse results))
+          ;; 数据导出区过滤（所有区 / 96区 / 94区 / 93区）
+          (setq export-results
+            (if (= (ljfc-cfg 'zone-export) 0)
+              results
+              (mapcar
+                '(lambda (r) (list (car r) (ljfc-filter-zone (cadr r))
+                                    (caddr r) (nth 3 r)))
+                results)
+            )
+          )
           (if (= (ljfc-cfg 'do-export) 1)
-            (if results (ljfc-export-all results))
+            (if export-results (ljfc-export-all export-results))
           )
           (if results
             (progn
@@ -1674,5 +1831,5 @@
 ;;; DM 快捷键（与 QTools 一致）
 (defun C:DM () (C:LJFC))
 
-(princ "\n路基分层 V7.2 已加载。命令：LJFC 或 DM")
+(princ "\n路基横断面分层 V8.0 已加载。命令：LJFC 或 DM")
 (princ)

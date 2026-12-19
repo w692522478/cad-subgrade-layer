@@ -216,6 +216,31 @@ def check_dxf_point_safety(lsp_text: str) -> int:
     return errs
 
 
+def check_v80_features(lsp_text: str, dcl_text: str) -> int:
+    """V8.0 界面与 93区自定义分层护栏：防止改版回退/控件丢失。"""
+    errs = 0
+    dcl_keys = ["cb_c93", "t_c93", "cb_c96", "t_c96", "cb_c94", "t_c94",
+                "t93cm", "t_struct", "t_max93", "btn_draw", "btn_ref",
+                "btn_extract", "btn_data", "rb_zone_93", "cb_uniform",
+                "cb_bylayer", "cb_keepref", "cb_midoff"]
+    missing = [k for k in dcl_keys if f'key = "{k}"' not in dcl_text]
+    if missing:
+        print(f"[FAIL] V8.0 界面缺少控件: {missing}")
+        errs += 1
+    else:
+        print(f"[OK] V8.0 界面控件齐全（{len(dcl_keys)} 项，含93区自定义分层）")
+    lsp_marks = ["ljfc-parse-cm", "'custom93", "'c93-list", "'max93",
+                 "'run-mode", "'zone-export", "ljfc-filter-zone",
+                 "ljfc-draw-refline", "(cons 'c94          5)"]
+    absent = [m for m in lsp_marks if m not in lsp_text]
+    if absent:
+        print(f"[FAIL] LISP 缺少 V8.0 逻辑: {absent}")
+        errs += 1
+    else:
+        print("[OK] LISP V8.0 逻辑齐全（93区自定义/最大层数/导出区过滤/参照线）")
+    return errs
+
+
 def check_algorithm_parity(lsp_clean: str) -> int:
     """核对 AutoLISP 与 Python 参考算法的关键常量/公式一致。"""
     errs = 0
@@ -249,6 +274,7 @@ def main():
     total += check_dcl_keys(lsp_text, dcl_text, lsp_text)
     total += check_dialog_interaction(lsp_text)
     total += check_dxf_point_safety(lsp_text)
+    total += check_v80_features(lsp_text, dcl_text)
     total += check_algorithm_parity(lsp_clean)
 
     print("\n" + ("=" * 40))

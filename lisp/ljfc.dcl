@@ -1,171 +1,93 @@
-// 路基分层参数对话框 —— 参照 QTools.路基分层_V7.2（批量多断面图）界面复刻
+// 路基横断面分层 V8.0 —— 参照「分层工具3.0 / 3.3」界面复刻
 // 编码要求：GBK + CRLF（AutoCAD 中文版 DCL 标准）
 
 ljfc_main : dialog {
-    label = "路基分层_V7.2 (批量多断面图)";
+    label = "路基横断面分层3.3（微信QQ：363842918）";
     : column {
 
-        // ============ 【断面分层方式】 ============
-        : boxed_row {
-            label = " 【断面分层方式】 ";
-            : toggle { key = "cb_batch"; label = "批量多断面图"; value = "1"; }
-            : button { key = "btn_recognize"; label = "识别 / 图层设置..."; width = 24; }
-            : text { label = "同断面多区域:"; width = 16; fixed_width = true; }
-            : popup_list { key = "pop_multi"; width = 18; }
-            : button { key = "btn_first"; label = "首层填筑设置"; width = 18; }
-        }
+        // ============ 【分层线设置】 ============
+        : boxed_column {
+            label = "分层线设置";
 
-        // ============ 【区域扣除】 ============
-        : boxed_row {
-            label = " 【区域扣除】 ";
-            : toggle { key = "cb_deduct"; label = "扣除挡墙等闭合区域"; value = "1"; }
-            : text { label = "扣除区域图层:"; width = 16; fixed_width = true; }
-            : edit_box { key = "t_deduct_layer"; edit_width = 30; value = "挡墙块"; }
-        }
-
-        : row {
-
-            // ============ 左栏 ============
-            : boxed_column {
-                label = " ";
-                width = 50;
-                fixed_width = true;
-
-                : boxed_row {
-                    label = " 【标注和提取位置】 ";
-                    : radio_button { key = "rb_mode1"; label = "左中右、交点"; value = "1"; }
-                    : radio_button { key = "rb_mode2"; label = "左中右、交点、节点"; value = "0"; }
-                }
-
-                : boxed_column {
-                    label = " 【层数、层厚设置】 ";
-                    : row {
-                        : button { key = "b96"; label = "96"; width = 4; fixed_width = true; }
-                        : text { label = "区层厚配置:"; width = 13; fixed_width = true; }
-                        : edit_box { key = "t96"; edit_width = 18; value = "0.3*2+0.2"; }
-                        : text { label = "颜色号:"; width = 8; fixed_width = true; }
-                        : edit_box { key = "c96"; edit_width = 4; value = "1"; }
-                    }
-                    : row {
-                        : button { key = "b95"; label = "95"; width = 4; fixed_width = true; }
-                        : text { label = "区层厚配置:"; width = 13; fixed_width = true; }
-                        : edit_box { key = "t95"; edit_width = 18; value = ""; }
-                        : text { label = "颜色号:"; width = 8; fixed_width = true; }
-                        : edit_box { key = "c95"; edit_width = 4; value = "6"; }
-                    }
-                    : row {
-                        : button { key = "b94"; label = "94"; width = 4; fixed_width = true; }
-                        : text { label = "区层厚配置:"; width = 13; fixed_width = true; }
-                        : edit_box { key = "t94"; edit_width = 18; value = "0.2*2+0.3"; }
-                        : text { label = "颜色号:"; width = 8; fixed_width = true; }
-                        : edit_box { key = "c94"; edit_width = 4; value = "2"; }
-                    }
-                    : row {
-                        : button { key = "b93"; label = "93"; width = 4; fixed_width = true; }
-                        : text { label = "区层厚:"; width = 13; fixed_width = true; }
-                        : edit_box { key = "t93"; edit_width = 18; value = "0.3"; }
-                        : text { label = "颜色号:"; width = 8; fixed_width = true; }
-                        : edit_box { key = "c93"; edit_width = 4; value = "3"; }
-                    }
-                    : row {
-                        : toggle { key = "cb_random"; label = "区间随机厚度"; value = "0"; }
-                        : text { label = "最小:"; width = 6; fixed_width = true; }
-                        : edit_box { key = "t_rand_min"; edit_width = 6; value = "0.25"; }
-                        : text { label = "最大:"; width = 6; fixed_width = true; }
-                        : edit_box { key = "t_rand_max"; edit_width = 6; value = "0.3"; }
-                    }
-                }
-
-                : boxed_column {
-                    label = " 【93区层号】 ";
-                    : radio_button {
-                        key = "rb_lno_auto";
-                        label = "按施工段自动确定（批量横断面）";
-                        value = "1";
-                    }
-                    : row {
-                        : radio_button { key = "rb_lno_top"; label = "指定顶层层号:"; value = "0"; }
-                        : edit_box { key = "t_top_no"; edit_width = 8; value = "20"; }
-                    }
-                    : row {
-                        : radio_button { key = "rb_lno_bot"; label = "指定底层层号:"; value = "0"; }
-                        : edit_box { key = "t_bot_no"; edit_width = 8; value = "1"; }
-                    }
-                    : toggle { key = "cb_modify93"; label = "出图前修改93区实际层数和层厚"; value = "0"; }
-                }
+            : boxed_radio_row {
+                : radio_button { key = "rb_slope2"; label = "横坡为双面坡"; value = "1"; }
+                : radio_button { key = "rb_slope1"; label = "横坡为单面坡"; value = "0"; }
             }
-
-            // ============ 右栏 ============
-            : boxed_column {
-                label = " 【其他参数设置】 ";
-                width = 34;
-                fixed_width = true;
-
-                : row {
-                    : text { label = "文字对正位置:"; width = 16; fixed_width = true; }
-                    : popup_list { key = "pop_align"; width = 13; }
-                }
-                : row {
-                    : text { label = "文字颜色号:"; width = 16; fixed_width = true; }
-                    : edit_box { key = "t_text_color"; edit_width = 10; value = "4"; }
-                }
-                : row {
-                    : text { label = "横向比例 1:"; width = 16; fixed_width = true; }
-                    : edit_box { key = "t_scale_x"; edit_width = 10; value = "1000.0000"; }
-                }
-                : row {
-                    : text { label = "纵向比例 1:"; width = 16; fixed_width = true; }
-                    : edit_box { key = "t_scale_y"; edit_width = 10; value = "1000.0000"; }
-                }
-                : row {
-                    : text { label = "偏距小数位数:"; width = 16; fixed_width = true; }
-                    : edit_box { key = "t_dec_off"; edit_width = 10; value = "3"; }
-                }
-                : row {
-                    : text { label = "高程小数位数:"; width = 16; fixed_width = true; }
-                    : edit_box { key = "t_dec_elev"; edit_width = 10; value = "3"; }
-                }
-                : row {
-                    : text { label = "坐标小数位数:"; width = 16; fixed_width = true; }
-                    : edit_box { key = "t_dec_coord"; edit_width = 10; value = "3"; }
-                }
-                : row {
-                    : text { label = "中线起始里程:"; width = 16; fixed_width = true; }
-                    : edit_box { key = "t_sta_start"; edit_width = 10; value = "6700"; }
-                }
-                : row {
-                    : text { label = "面积小数位数:"; width = 16; fixed_width = true; }
-                    : edit_box { key = "t_dec_area"; edit_width = 10; value = "3"; }
-                }
-
-                : boxed_row {
-                    label = " 【保存文件路径】 ";
-                    : edit_box { key = "t_outdir"; edit_width = 20; value = ""; }
-                    : button { key = "btn_browse"; label = "打开"; width = 8; }
-                }
-
-                : row {
-                    : column {
-                        : toggle { key = "cb_range"; label = "生成填筑范围线"; value = "1"; }
-                        : toggle { key = "cb_coord"; label = "导出实地坐标"; value = "1"; }
-                        : toggle { key = "cb_area";  label = "导出层面积"; value = "1"; }
-                    }
-                    : column {
-                        : toggle { key = "cb_append"; label = "同名文件追加数据"; value = "0"; }
-                        : toggle { key = "cb_midang"; label = "节点处角度居中"; value = "1"; }
-                        : toggle { key = "cb_nozero"; label = "小数补零"; value = "1"; }
-                    }
-                }
-                : toggle { key = "cb_export"; label = "导出成果表"; value = "1"; }
+            : row {
+                : text { label = "左幅坡度"; width = 10; fixed_width = true; }
+                : edit_box { key = "t_slope_l"; edit_width = 8; value = "-2"; }
+                : text { label = "右幅坡度"; width = 10; fixed_width = true; }
+                : edit_box { key = "t_slope_r"; edit_width = 8; value = "-2"; }
+            }
+            : row {
+                : text { label = "横向比例"; width = 10; fixed_width = true; }
+                : edit_box { key = "t_scale_x"; edit_width = 8; value = "1"; }
+                : text { label = "纵向比例"; width = 10; fixed_width = true; }
+                : edit_box { key = "t_scale_y"; edit_width = 8; value = "1"; }
+            }
+            : row {
+                : text { label = "93区层厚(cm)"; width = 13; fixed_width = true; }
+                : edit_box { key = "t93cm"; edit_width = 8; value = "25"; }
+                : text { label = "结构层厚(m)"; width = 13; fixed_width = true; }
+                : edit_box { key = "t_struct"; edit_width = 8; value = "0.68"; }
+            }
+            : row {
+                : toggle { key = "cb_c96"; label = "自定义96区层厚cm"; width = 20; fixed_width = true; }
+                : edit_box { key = "t_c96"; edit_width = 20; value = "20,20,20,20"; }
+            }
+            : row {
+                : toggle { key = "cb_c94"; label = "自定义94区层厚cm"; width = 20; fixed_width = true; }
+                : edit_box { key = "t_c94"; edit_width = 20; value = "23,23,24"; }
+            }
+            : row {
+                : toggle { key = "cb_c93"; label = "自定义93区层厚cm"; value = "1"; width = 20; fixed_width = true; }
+                : edit_box { key = "t_c93"; edit_width = 20; value = "25,25,25,25"; }
+            }
+            : row {
+                : toggle { key = "cb_midoff"; label = "参照距路中偏距(左负右正)"; value = "1"; width = 26; fixed_width = true; }
+                : edit_box { key = "t_midoff"; edit_width = 10; value = "0"; }
+            }
+            : row {
+                : toggle { key = "cb_keepref"; label = "保存参照线对象"; value = "1"; width = 18; fixed_width = true; }
+                : toggle { key = "cb_uniform"; label = "统一层厚分层"; width = 16; fixed_width = true; }
             }
         }
 
+        // ============ 【数据导出设置】 ============
+        : boxed_column {
+            label = "数据导出设置";
+            : boxed_radio_row {
+                : radio_button { key = "rb_zone_all"; label = "所有区"; value = "1"; }
+                : radio_button { key = "rb_zone_96"; label = "96区"; value = "0"; }
+                : radio_button { key = "rb_zone_94"; label = "94区"; value = "0"; }
+                : radio_button { key = "rb_zone_93"; label = "93区"; value = "0"; }
+            }
+            : row {
+                : text { label = "本次横断面段落内93区最大层数"; width = 28; fixed_width = true; }
+                : edit_box { key = "t_max93"; edit_width = 10; value = ""; }
+            }
+            : row {
+                : toggle { key = "cb_singlepick"; label = "单选方式选择分层线"; width = 26; fixed_width = true; }
+                : toggle { key = "cb_bylayer"; label = "图层为分层线"; value = "1"; width = 16; fixed_width = true; }
+            }
+        }
+
+        // ============ 主功能按钮（同 3.0/3.3 界面） ============
         : row {
-            : button { key = "btn_default"; label = "恢复默认"; width = 14; }
-            : button { key = "accept"; label = "确 定"; is_default = true; width = 14; }
-            : button { key = "cancel"; label = "取 消"; is_cancel = true; width = 14; }
-            : button { key = "btn_output"; label = "断面/输出设置..."; width = 20; }
-            : button { key = "btn_help"; label = "帮助"; width = 10; }
+            : button { key = "btn_draw"; label = "画分层线"; width = 14; }
+            : button { key = "btn_ref"; label = "参照线分层"; width = 14; }
+            : button { key = "btn_extract"; label = "提取数据"; width = 14; }
+            : button { key = "btn_data"; label = "出资料"; width = 14; }
+        }
+
+        // ============ 保留的设置入口 ============
+        : row {
+            : button { key = "btn_recognize"; label = "识别/图层设置"; width = 16; }
+            : button { key = "btn_output"; label = "断面/输出设置"; width = 16; }
+            : button { key = "btn_first"; label = "首层填筑设置"; width = 16; }
+            : button { key = "btn_default"; label = "恢复默认"; width = 10; }
+            : button { key = "btn_help"; label = "帮助"; width = 8; }
+            : button { key = "cancel"; label = "取 消"; is_cancel = true; width = 8; }
         }
     }
 }
@@ -294,17 +216,19 @@ ljfc_output : dialog {
 
 // ---------- 帮助 ----------
 ljfc_help : dialog {
-    label = "路基分层 - 操作说明";
-    : text { label = "【操作流程】(与 QTools V7.2 一致)"; }
-    : text { label = "1. 输入 DM 或 LJFC 打开参数对话框"; }
-    : text { label = "2. 断面分层方式: 勾选批量多断面图，点识别/图层设置指定图层"; }
-    : text { label = "3. 区域扣除: 勾选后填写挡墙图层，自动扣除挡墙闭合区域"; }
-    : text { label = "4. 设置 96/95/94/93 区层厚组合与颜色号"; }
-    : text { label = "5. 框选断面，自动分层、标注并导出成果表"; }
+    label = "路基横断面分层 - 操作说明";
+    : text { label = "【操作流程】(与分层工具3.0/3.3 一致)"; }
+    : text { label = "1. 输入 DM 或 LJFC 打开「分层线设置」面板"; }
+    : text { label = "2. 识别/图层设置：①顶面线 ②地面线 ③顶标高 ④桩号 ⑤中线"; }
+    : text { label = "3. 填 93区层厚(cm)、结构层厚(m)；勾选自定义xx区层厚可自定义每层厚"; }
+    : text { label = "4. 点 画分层线 / 参照线分层 生成；提取数据 / 出资料 导出成果表"; }
     : text { label = ""; }
-    : text { label = "【层厚组合】支持 0.3*2+0.2 = 0.3,0.3,0.2 三层"; }
-    : text { label = "【93区层号】自动确定 / 指定顶层 / 指定底层，自下而上编号"; }
-    : text { label = "【桩号识别】Kxxx+xxx 或纯数字 6700→K6+700，配合中线起始里程"; }
-    : text { label = "【颜色号】1红 2黄 3绿 4青 5蓝 6洋红 7白"; }
+    : text { label = "【自定义层厚】半角逗号分隔，单位cm，如 20,20,20,20 或 25*4"; }
+    : text { label = "【93区自定义分层】勾选后按自定义序列分层，序列用完按末层厚续分"; }
+    : text { label = "【93区最大层数】限制本段落93区层数，末层自动补足到地面线"; }
+    : text { label = "【结构层厚】需要扣除的路面结构层厚度，分层从路基顶开始；填0不扣除"; }
+    : text { label = "【统一层厚分层】所有分区按93区层厚分层"; }
+    : text { label = "【颜色号】1红(96区) 5蓝(94区) 3绿(93区) 4青 6洋红 7白"; }
+    : text { label = "【桩号识别】Kxxx+xxx 或纯数字 6700→K6+700"; }
     : ok_button { label = "关 闭"; width = 12; }
 }

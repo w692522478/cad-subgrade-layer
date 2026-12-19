@@ -113,6 +113,60 @@ def lisp_number_layers(layers, start):
     return out
 
 
+def lisp_parse_cm(s):
+    """V8.0 自定义层厚序列：cm、半角/全角逗号分隔、支持 * 乘数 -> 米列表"""
+    for ch in (",", "，", ";", "；", " "):
+        s = s.replace(ch, "+")
+    return [v / 100.0 for v in lisp_parse_thicks(s)]
+
+
+def lisp_build_bands_v80(y_top, y_bot, cfg):
+    """V8.0 层带构建（忠实复刻 ljfc-build-bands）"""
+    y = y_top
+    out = []
+    struct = cfg.get("struct", 0.0)
+    if struct and struct > EPS:
+        y = max(y_bot, y - struct)
+    uniform = cfg.get("uniform", 0)
+    l96 = (lisp_parse_cm(cfg.get("c96-list", "")) if cfg.get("custom96")
+           else lisp_parse_thicks(cfg.get("z96", "")))
+    l95 = lisp_parse_thicks(cfg.get("z95", ""))
+    l94 = (lisp_parse_cm(cfg.get("c94-list", "")) if cfg.get("custom94")
+           else lisp_parse_thicks(cfg.get("z94", "")))
+    l93 = lisp_parse_cm(cfg.get("c93-list", "")) if cfg.get("custom93") else []
+    if uniform:
+        l96 = l95 = l94 = l93 = []
+    for seq, zone in ((l96, 96), (l95, 95), (l94, 94)):
+        for thick in seq:
+            if y - y_bot <= EPS:
+                break
+            d = min(thick, y - y_bot)
+            out.append((y, y - d, d, zone, cfg.get("c" + str(zone), 7)))
+            y -= d
+    parsed = lisp_parse_thicks(cfg.get("z93", ""))
+    thick = parsed[0] if parsed else cfg.get("z93cm", 25.0) / 100.0
+    if thick <= EPS:
+        thick = 0.25
+    last, seq, n, max93 = thick, list(l93), 0, cfg.get("max93", 0)
+    while y - y_bot > EPS:
+        if seq:
+            thick = seq.pop(0)
+            last = thick
+        else:
+            thick = last if l93 else thick
+        if max93 > 0 and n >= max93 - 1:
+            thick = y - y_bot
+        d = min(thick, y - y_bot)
+        if d <= EPS:
+            d = y - y_bot
+        out.append((y, y - d, d, 93, cfg.get("c93", 7)))
+        y -= d
+        n += 1
+        if max93 > 0 and n >= max93:
+            y = y_bot
+    return out
+
+
 def lisp_layer_bands(y_top, y_bot, t, eps=EPS):
     """旧版等厚层带（几何内核验证用）"""
     bands = []
@@ -246,6 +300,59 @@ def verify_zones(poly, exact):
     return layers
 
 
+def verify_v80_custom93(poly, exact):
+    """V8.0：93区自定义分层 / 最大层数 / 统一层厚 / 结构层厚扣除"""
+    base = {
+        "z96": "0.2+0.2+0.2+0.2", "z94": "0.23+0.23+0.24", "z93": "0.25",
+        "c96": 1, "c94": 5, "c93": 3, "z93cm": 25.0, "struct": 0.0,
+        "custom96": 1, "c96-list": "20,20,20,20",
+        "custom94": 1, "c94-list": "23,23,24",
+        "custom93": 1, "c93-list": "25,30,20", "max93": 0, "uniform": 0,
+    }
+    ys = [p[1] for p in poly]
+    ytop, ybot = max(ys), min(ys)
+
+    # 1) 93区自定义层厚序列 + 序列用完按末层厚续分
+    bands = lisp_build_bands_v80(ytop, ybot, base)
+    layers = lisp_compute(poly, bands)
+    z93 = [b[2] for b in bands if b[3] == 93]
+    assert len([b for b in bands if b[3] == 96]) == 4, "96区应4层"
+    assert len([b for b in bands if b[3] == 94]) == 3, "94区应3层"
+    assert z93[:3] == [0.25, 0.30, 0.20], f"93区自定义层厚错误: {z93[:3]}"
+    assert all(abs(t - 0.20) < 1e-9 for t in z93[3:-1]), "序列用完后未按末层厚续分"
+    assert abs(sum(L[5] for L in layers) - exact) < 1e-6, "面积合计不等于精确断面面积"
+    assert abs(bands[-1][1] - ybot) < 1e-9, "末层未落到地面线"
+    print(f"[OK] 93区自定义分层：96区4/94区3/93区{len(z93)}层，"
+          f"厚度序列{z93[:3]}→末层续分，面积={exact:.4f} m2")
+
+    # 2) 本段落93区最大层数
+    cfg = dict(base, max93=3)
+    bands = lisp_build_bands_v80(ytop, ybot, cfg)
+    assert len([b for b in bands if b[3] == 93]) == 3, "93区最大层数限制失效"
+    assert abs(bands[-1][1] - ybot) < 1e-9, "限层后末层未补足到地面线"
+    print("[OK] 93区最大层数：限3层且末层补足到地面线")
+
+    # 3) 统一层厚分层
+    cfg = dict(base, uniform=1, custom93=0)
+    bands = lisp_build_bands_v80(ytop, ybot, cfg)
+    assert all(b[3] == 93 for b in bands), "统一层厚分层应全部归93区"
+    assert all(abs(b[2] - 0.25) < 1e-9 for b in bands[:-1]), "统一层厚未生效"
+    print(f"[OK] 统一层厚分层：{len(bands)}层，全部按93区层厚0.25m")
+
+    # 4) 结构层厚扣除（分层从路基顶开始）
+    cfg = dict(base, struct=0.68)
+    bands = lisp_build_bands_v80(ytop, ybot, cfg)
+    assert abs(bands[0][0] - (ytop - 0.68)) < 1e-9, "结构层厚未从设计顶面扣除"
+    print(f"[OK] 结构层厚扣除：顶层由 {ytop}m 降至 {bands[0][0]:.2f}m（路基顶）")
+
+    # 5) cm 序列解析
+    assert lisp_parse_cm("20,20,20,20") == [0.2] * 4
+    assert lisp_parse_cm("25*4+20") == [0.25] * 4 + [0.2]
+    assert lisp_parse_cm("23，23，24") == [0.23, 0.23, 0.24]
+    print("[OK] 自定义层厚cm解析：半角/全角逗号、乘数写法均正确")
+    return layers
+
+
 def export_sample_csv(layers, poly, center_x, path, station="K1+200"):
     lines = ["桩号,区,层号,层厚,偏距,高程,层面积,提取位置"]
     for L in layers:
@@ -276,6 +383,9 @@ def main():
     print("\n3) V7.2 层厚乘数写法")
     verify_thick_multiplier()
     layers = verify_zone_multiplier(poly, exact)
+
+    print("\n4) V8.0 93区自定义分层/最大层数/统一层厚/结构层厚")
+    verify_v80_custom93(poly, exact)
 
     out = os.path.join(ROOT, "samples", "sample_layer_data.csv")
     export_sample_csv(layers, poly, 0.0, out)
