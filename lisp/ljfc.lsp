@@ -1198,17 +1198,27 @@
   (if r (ljfc-cfg-set 'sta-radius r))
 )
 
-;;; 从图中拾取对象，读取其图层名填入输入框
-(defun ljfc-pick-layer (tile-key / e ed lay)
-  (princ "\n请选择对象以读取图层: ")
+;;; 从图中拾取对象，读取其图层名写入配置
+;;; 关键：必须在 start_dialog 返回后调用（对话框已关闭），
+;;; 模态对话框期间调用 entsel 会被系统忽略 —— 表现为"点拾取无反应"
+(defun ljfc-pick-layer-apply (cfg-key / e ed lay)
+  (princ "\n请在图纸上点选对象以读取图层名: ")
   (if (setq e (car (entsel)))
     (progn
       (setq ed (entget e)
             lay (cdr (assoc 8 ed))
       )
-      (if lay (set_tile tile-key lay))
+      (if lay
+        (progn
+          (ljfc-cfg-set cfg-key lay)
+          (princ (strcat "\n  已读取图层名: " lay))
+        )
+        (princ "\n  该对象无图层信息，未修改。")
+      )
     )
+    (princ "\n  未点选对象，未修改。")
   )
+  (princ)
 )
 
 ;;; ---------- 首层填筑设置对话框 ----------
@@ -1228,46 +1238,68 @@
   (ljfc-cfg-set 'first-no (ljfc-int (get_tile "t_first_no") 1))
 )
 
-(defun ljfc-pick-outdir (/ p)
+;;; 对话框关闭后调用：选择成果输出目录，写入配置
+;;; 同 entsel —— getfiled 也不能在对话框显示期间调用
+(defun ljfc-pick-outdir-apply (/ p)
+  (princ "\n请选择成果输出目录（在文件对话框中任选一个 CSV 文件）: ")
   (if (setq p (getfiled "选择成果输出目录" (ljfc-cfg 'outdir) "csv" 1))
     (progn
       (ljfc-cfg-set 'outdir (vl-filename-directory p))
-      (set_tile "t_outdir" (ljfc-cfg 'outdir))
+      (princ (strcat "\n  已设置输出目录: " (ljfc-cfg 'outdir)))
     )
+    (princ "\n  未选择，未修改。")
   )
+  (princ)
 )
 
-;;; 二级对话框：不能在主对话框的 action 回调里嵌套 start_dialog，
-;;; 统一由主循环用「返回码 + 外层循环」串行切换。
+;;; 二级对话框：不能在 action 回调里嵌套 start_dialog，
+;;; 也不能在对话框显示期间调用 entsel/getfiled。
+;;; 统一用「返回码 + 外层循环」串行切换：拾取时先退出对话框 → 命令行交互 → 重开回填。
 (defun ljfc-dialog-sub-output (dcl / r)
-  (if (new_dialog "ljfc_output" dcl)
-    (progn
-      (ljfc-load-output)
-      (action_tile "btn_browse2" "(ljfc-pick-outdir)")
-      (action_tile "accept" "(ljfc-read-output) (done_dialog 1)")
-      (action_tile "cancel" "(done_dialog 0)")
-      (setq r (start_dialog))
+  (setq r 0)
+  (while (and (>= r 0) (/= r 1))
+    (if (new_dialog "ljfc_output" dcl)
+      (progn
+        (ljfc-load-output)
+        ;; 浏览按钮：先保存当前输入（避免重开时丢失），再退出对话框选目录
+        (action_tile "btn_browse2" "(ljfc-read-output) (done_dialog 10)")
+        (action_tile "accept" "(ljfc-read-output) (done_dialog 1)")
+        (action_tile "cancel" "(done_dialog 0)")
+        (setq r (start_dialog))
+        (if (= r 10) (ljfc-pick-outdir-apply))
+      )
+      (setq r -1)
     )
-    (setq r -1)
   )
-  r
+  (if (= r 1) 1 0)
 )
 
 (defun ljfc-dialog-sub-recognize (dcl / r)
-  (if (new_dialog "ljfc_recognize" dcl)
-    (progn
-      (ljfc-load-recognize)
-      (action_tile "btn_pick_top"    "(ljfc-pick-layer \"t_top_line_layer\")")
-      (action_tile "btn_pick_ground" "(ljfc-pick-layer \"t_ground_layer\")")
-      (action_tile "btn_pick_elev"   "(ljfc-pick-layer \"t_elev_layer\")")
-      (action_tile "btn_pick_sta"    "(ljfc-pick-layer \"t_sta_layer\")")
-      (action_tile "accept" "(ljfc-read-recognize) (done_dialog 1)")
-      (action_tile "cancel" "(done_dialog 0)")
-      (setq r (start_dialog))
+  (setq r 0)
+  (while (and (>= r 0) (/= r 1))
+    (if (new_dialog "ljfc_recognize" dcl)
+      (progn
+        (ljfc-load-recognize)
+        ;; 拾取按钮：先保存当前输入（避免重开对话框时丢失），再退出对话框到命令行拾取
+        ;; 不能在 start_dialog 期间直接 entsel —— 模态对话框会阻塞命令行交互
+        (action_tile "btn_pick_top"    "(ljfc-read-recognize) (done_dialog 10)")
+        (action_tile "btn_pick_ground" "(ljfc-read-recognize) (done_dialog 11)")
+        (action_tile "btn_pick_elev"   "(ljfc-read-recognize) (done_dialog 12)")
+        (action_tile "btn_pick_sta"    "(ljfc-read-recognize) (done_dialog 13)")
+        (action_tile "accept" "(ljfc-read-recognize) (done_dialog 1)")
+        (action_tile "cancel" "(done_dialog 0)")
+        (setq r (start_dialog))
+        (cond
+          ((= r 10) (ljfc-pick-layer-apply 'top-layer))
+          ((= r 11) (ljfc-pick-layer-apply 'ground-layer))
+          ((= r 12) (ljfc-pick-layer-apply 'elev-layer))
+          ((= r 13) (ljfc-pick-layer-apply 'sta-layer))
+        )
+      )
+      (setq r -1)
     )
-    (setq r -1)
   )
-  r
+  (if (= r 1) 1 0)
 )
 
 (defun ljfc-dialog-sub-first (dcl / r)
