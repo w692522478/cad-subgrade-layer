@@ -127,7 +127,7 @@ def main():
     total = 0
     with open(LSP, encoding="utf-8") as f:
         lsp_text = f.read()
-    with open(DCL, encoding="utf-8") as f:
+    with open(DCL, encoding="gbk") as f:
         dcl_text = f.read()
 
     lsp_clean, _ = strip_comments_and_strings(lsp_text)

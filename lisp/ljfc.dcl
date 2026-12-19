@@ -1,20 +1,20 @@
-// LJFC.DCL â€”â€” è·¯åŸºåˆ†å±‚æ’ä»¶å‚æ•°å¯¹è¯æ¡†
-// é…å¥—ä¸»ç¨‹åº ljfc.lsp
+// LJFC.DCL ¡ª¡ª Â·»ù·Ö²ã²å¼ş²ÎÊı¶Ô»°¿ò
+// ÅäÌ×Ö÷³ÌĞò ljfc.lsp
 
 ljfc_main : dialog {
-    label = "è·¯åŸºåˆ†å±‚ - å‚æ•°è®¾ç½®";
+    label = "Â·»ù·Ö²ã - ²ÎÊıÉèÖÃ";
     : boxed_row {
-        label = "åŸºæœ¬å‚æ•°";
+        label = "»ù±¾²ÎÊı";
         : column {
             : edit_box {
-                label = "åˆ†å±‚åšåº¦(m):";
+                label = "·Ö²ãºñ¶È(m):";
                 key = "t_layer";
                 edit_width = 10;
                 value = "0.3";
                 mnemonic = "T";
             }
             : edit_box {
-                label = "æ¡©å·:";
+                label = "×®ºÅ:";
                 key = "t_station";
                 edit_width = 16;
                 value = "K0+000";
@@ -23,54 +23,54 @@ ljfc_main : dialog {
         }
         : column {
             : edit_box {
-                label = "å±‚åå‰ç¼€:";
+                label = "²ãÃûÇ°×º:";
                 key = "t_prefix";
                 edit_width = 10;
-                value = "ç¬¬";
+                value = "µÚ";
             }
             : edit_box {
-                label = "å±‚ååç¼€:";
+                label = "²ãÃûºó×º:";
                 key = "t_suffix";
                 edit_width = 10;
-                value = "å±‚";
+                value = "²ã";
             }
         }
     }
 
     : boxed_row {
-        label = "ä¸­æ¡©ä¸æå–";
+        label = "ÖĞ×®ÓëÌáÈ¡";
         : column {
             : toggle {
-                label = "è‡ªåŠ¨å–ä¸­æ¡©(è·¯åºŠé¡¶ä¸­ç‚¹)";
+                label = "×Ô¶¯È¡ÖĞ×®(Â·´²¶¥ÖĞµã)";
                 key = "cb_auto_center";
                 value = "1";
             }
             : edit_box {
-                label = "ä¸­æ¡©X(è‡ªåŠ¨æ—¶å¿½ç•¥):";
+                label = "ÖĞ×®X(×Ô¶¯Ê±ºöÂÔ):";
                 key = "t_center_x";
                 edit_width = 12;
                 value = "0";
             }
         }
         : column {
-            : text { label = "æå–ä½ç½®:"; }
-            : checkbox {
-                label = "å·¦äº¤ç‚¹";
+            : text { label = "ÌáÈ¡Î»ÖÃ:"; }
+            : toggle {
+                label = "×ó½»µã";
                 key = "cb_left";
                 value = "1";
             }
-            : checkbox {
-                label = "ä¸­æ¡©";
+            : toggle {
+                label = "ÖĞ×®";
                 key = "cb_mid";
                 value = "1";
             }
-            : checkbox {
-                label = "å³äº¤ç‚¹";
+            : toggle {
+                label = "ÓÒ½»µã";
                 key = "cb_right";
                 value = "1";
             }
-            : checkbox {
-                label = "åŒºé¡¶çº¿èŠ‚ç‚¹";
+            : toggle {
+                label = "Çø¶¥Ïß½Úµã";
                 key = "cb_node";
                 value = "0";
             }
@@ -78,44 +78,44 @@ ljfc_main : dialog {
     }
 
     : boxed_row {
-        label = "è¾“å‡ºé€‰é¡¹";
+        label = "Êä³öÑ¡Ïî";
         : column {
-            : toggle { label = "ç»˜åˆ¶åˆ†å±‚çº¿"; key = "cb_draw"; value = "1"; }
-            : toggle { label = "è‡ªåŠ¨æ ‡æ³¨"; key = "cb_annotate"; value = "1"; }
+            : toggle { label = "»æÖÆ·Ö²ãÏß"; key = "cb_draw"; value = "1"; }
+            : toggle { label = "×Ô¶¯±ê×¢"; key = "cb_annotate"; value = "1"; }
         }
         : column {
-            : toggle { label = "å¯¼å‡ºæ•°æ®CSV"; key = "cb_export"; value = "1"; }
-            : button { key = "btn_browse"; label = "é€‰æ‹©è¾“å‡ºç›®å½•..."; width = 20; }
+            : toggle { label = "µ¼³öÊı¾İCSV"; key = "cb_export"; value = "1"; }
+            : button { key = "btn_browse"; label = "Ñ¡ÔñÊä³öÄ¿Â¼..."; width = 20; }
             : text { key = "t_path"; label = ""; width = 30; }
         }
     }
 
     : boxed_row {
-        label = "å›¾å±‚è®¾ç½®";
-        : edit_box { label = "åˆ†å±‚çº¿å›¾å±‚:"; key = "t_layer_line"; edit_width = 14; value = "LJFC-LINE"; }
-        : edit_box { label = "æ ‡æ³¨å›¾å±‚:"; key = "t_layer_text"; edit_width = 14; value = "LJFC-TEXT"; }
+        label = "Í¼²ãÉèÖÃ";
+        : edit_box { label = "·Ö²ãÏßÍ¼²ã:"; key = "t_layer_line"; edit_width = 14; value = "LJFC-LINE"; }
+        : edit_box { label = "±ê×¢Í¼²ã:"; key = "t_layer_text"; edit_width = 14; value = "LJFC-TEXT"; }
     }
 
     : boxed_row {
-        : button { key = "accept"; label = "ç¡®å®š"; is_default = true; width = 12; }
-        : button { key = "cancel"; label = "å–æ¶ˆ"; is_cancel = true; width = 12; }
-        : button { key = "btn_help"; label = "å¸®åŠ©"; width = 12; }
+        : button { key = "accept"; label = "È·¶¨"; is_default = true; width = 12; }
+        : button { key = "cancel"; label = "È¡Ïû"; is_cancel = true; width = 12; }
+        : button { key = "btn_help"; label = "°ïÖú"; width = 12; }
     }
 }
 
 ljfc_help : dialog {
-    label = "è·¯åŸºåˆ†å±‚ - å¸®åŠ©";
+    label = "Â·»ù·Ö²ã - °ïÖú";
     : text {
-        label = "æ“ä½œæ­¥éª¤ï¼ˆä¸ qtools è·¯åŸºåˆ†å±‚ä¸€è‡´ï¼‰ï¼š";
+        label = "²Ù×÷²½Öè£¨Óë qtools Â·»ù·Ö²ãÒ»ÖÂ£©£º";
     }
-    : text { label = "1. æ‰§è¡Œ LJFC å‘½ä»¤ï¼Œæ‰“å¼€å‚æ•°å¯¹è¯æ¡†"; }
-    : text { label = "2. è®¾ç½®åˆ†å±‚åšåº¦ã€æ¡©å·ç­‰å‚æ•°"; }
-    : text { label = "3. æ‹¾å–åŒºé¡¶çº¿ï¼ˆå¡«æ–¹åŒºé¡¶é¢å¤šæ®µçº¿ï¼‰"; }
-    : text { label = "4. ç¨‹åºè‡ªåŠ¨ç»˜åˆ¶åˆ†å±‚çº¿ã€æ ‡æ³¨å¹¶æå–æ•°æ®"; }
+    : text { label = "1. Ö´ĞĞ LJFC ÃüÁî£¬´ò¿ª²ÎÊı¶Ô»°¿ò"; }
+    : text { label = "2. ÉèÖÃ·Ö²ãºñ¶È¡¢×®ºÅµÈ²ÎÊı"; }
+    : text { label = "3. Ê°È¡Çø¶¥Ïß£¨Ìî·½Çø¶¥Ãæ¶à¶ÎÏß£©"; }
+    : text { label = "4. ³ÌĞò×Ô¶¯»æÖÆ·Ö²ãÏß¡¢±ê×¢²¢ÌáÈ¡Êı¾İ"; }
     : text { label = ""; }
-    : text { label = "åŒºé¡¶çº¿ï¼šè·¯åºŠé¡¶+è¾¹å¡ç»„æˆçš„å¡«æ–¹åŒºé¡¶é¢è½®å»“çº¿"; }
-    : text { label = "åˆ†å±‚çº¿ï¼šè‡ªè·¯åºŠé¡¶é«˜ç¨‹æ¯é™ä¸€ä¸ªå±‚åšç”»ä¸€æ¡æ°´å¹³çº¿"; }
-    : text { label = "å±‚é¢ç§¯ï¼šæ¢¯å½¢æ³• (ä¸Šå®½+ä¸‹å®½)/2*å±‚åš"; }
-    : text { label = "åè·ï¼šæå–ç‚¹X - ä¸­æ¡©Xï¼ˆå·¦è´Ÿå³æ­£ï¼‰"; }
-    : ok_button { label = "å…³é—­"; }
+    : text { label = "Çø¶¥Ïß£ºÂ·´²¶¥+±ßÆÂ×é³ÉµÄÌî·½Çø¶¥ÃæÂÖÀªÏß"; }
+    : text { label = "·Ö²ãÏß£º×ÔÂ·´²¶¥¸ß³ÌÃ¿½µÒ»¸ö²ãºñ»­Ò»ÌõË®Æ½Ïß"; }
+    : text { label = "²ãÃæ»ı£ºÌİĞÎ·¨ (ÉÏ¿í+ÏÂ¿í)/2*²ãºñ"; }
+    : text { label = "Æ«¾à£ºÌáÈ¡µãX - ÖĞ×®X£¨×ó¸ºÓÒÕı£©"; }
+    : ok_button { label = "¹Ø±Õ"; }
 }
