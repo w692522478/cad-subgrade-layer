@@ -1,5 +1,5 @@
 ;;; ============================================================
-;;; LJFC.LSP —— 路基横断面分层插件 V8.3（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
+;;; LJFC.LSP —— 路基横断面分层插件 V8.4（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
 ;;; 命令：LJFC 或 DM
 ;;; 界面/操作与「横断面路基分层3.3」一致：
 ;;;   分层线设置 → 数据导出设置 → 画分层线/参照线分层/提取数据/出资料
@@ -689,7 +689,7 @@
 ;;; ②识别原地面线：为顶面线找匹配的地面线顶点
 ;;; 策略：优先按 X 范围重叠匹配；无图层时用顶面 X 范围内最低的多段线
 (defun ljfc-match-ground (top-verts / top-range ss i e gv best best-score
-                          gr score radius)
+                          gr score radius lay good)
   (setq top-range (ljfc-xrange top-verts)
         radius (if (ljfc-cfg 'sta-radius) (ljfc-cfg 'sta-radius) 15.0)
         best nil best-score nil
@@ -706,7 +706,10 @@
             (setq e (ssname ss i)
                   gv (ljfc-get-vertices e)
             )
-            (if (and gv (ljfc-xrange-overlap top-range (ljfc-xrange gv) radius))
+            (if (and gv (>= (length gv) 2)
+                     (ljfc-x-monotone gv)
+                     (not (ljfc-ref-is-comb gv))
+                     (ljfc-xrange-overlap top-range (ljfc-xrange gv) radius))
               (setq best gv best-score (ljfc-xrange gv) i (sslength ss))
             )
             (setq i (1+ i))
@@ -726,9 +729,14 @@
           (setq i 0)
           (while (< i (sslength ss))
             (setq e (ssname ss i)
-                  gv (ljfc-get-vertices e)
+                  lay (cdr (assoc 8 (entget e)))
+                  gv (if (not (ljfc-own-layer-p lay)) (ljfc-get-vertices e))
             )
-            (if (and gv (/= (length gv) 0))
+            ;; 排除插件自身图层、梳状参照线、x 折返的非地形线
+            (setq good (and gv (>= (length gv) 2)
+                            (ljfc-x-monotone gv)
+                            (not (ljfc-ref-is-comb gv))))
+            (if good
               ;; score = 顶面最低点 - 地面最低点；>0 表示地面确实低于顶面
               (setq score (- (apply 'min (mapcar 'cadr top-verts))
                              (apply 'min (mapcar 'cadr gv))))
@@ -785,10 +793,76 @@
   v
 )
 
+;;; ---------- 自身生成对象过滤（防止插件产物被再次当作断面/地面线） ----------
+;;; 分层线、参照线(LJFC-REF 梳状多段线)、标注、填筑范围线都是插件自己画进图里的；
+;;; 若再次被框选/误点成「横断面线」或「原地面线」，会把上次的短线段当成断面边界，
+;;; 越跑越短（自锁死循环）。所有识别/拾取入口统一排除这些图层。
+(defun ljfc-own-layer-p (lay / ll)
+  (if (or (null lay) (= lay ""))
+    nil
+    (progn
+      (setq ll (strcase (vl-string-trim " \t\r\n" lay)))
+      (or (wcmatch ll "LJFC*")
+          (= ll (strcase (ljfc-trim (ljfc-cfg 'layer-line))))
+          (= ll (strcase (ljfc-trim (ljfc-cfg 'layer-text)))))
+    )
+  )
+)
+
+;;; 顶点 X 是否沿多段线单调（不折返）：地形/地面线应为单值线，梳状参照线会正负交替
+(defun ljfc-x-monotone (verts / n i a b d ok haspos hasneg)
+  (setq ok T n (length verts) i 0)
+  (while (and ok (< i (1- n)))
+    (setq a (car (nth i verts)) b (car (nth (1+ i) verts)) d (- b a))
+    (cond
+      ((> d 1e-6) (if hasneg (setq ok nil) (setq haspos T)))
+      ((< d -1e-6) (if haspos (setq ok nil) (setq hasneg T)))
+    )
+    (setq i (1+ i))
+  )
+  ok
+)
+
+;;; 判断实体能否作为断面轮廓：非插件图层、≥3 顶点、非梳状参照线、
+;;; 且包围盒有一定尺寸（过滤高程三角符号等小标记，宽≥1m 且高≥0.3m）
+(defun ljfc-section-candidate-p (e / ed lay tv xs ys)
+  (if (and e (setq ed (entget e)) (member (cdr (assoc 0 ed)) '("LWPOLYLINE" "POLYLINE")))
+    (progn
+      (setq lay (cdr (assoc 8 ed))
+            tv (if (not (ljfc-own-layer-p lay)) (ljfc-get-vertices e)))
+      (if (and tv (>= (length tv) 3) (not (ljfc-ref-is-comb tv)))
+        (progn
+          (setq xs (mapcar 'car tv) ys (mapcar 'cadr tv))
+          (if (and (>= (- (apply 'max xs) (apply 'min xs)) 1.0)
+                   (>= (- (apply 'max ys) (apply 'min ys)) 0.3))
+            tv
+            nil
+          )
+        )
+      )
+    )
+    nil
+  )
+)
+
+;;; 过滤断面选择集：去掉插件自身图层、少于3个顶点的线、梳状参照线、小标记
+(defun ljfc-filter-section-ss (ss / i e out)
+  (setq out (ssadd) i 0)
+  (if ss
+    (repeat (sslength ss)
+      (setq e (ssname ss i))
+      (if (ljfc-section-candidate-p e) (ssadd e out))
+      (setq i (1+ i))
+    )
+  )
+  out
+)
+
 ;;; 合并设计顶面线 + 原地面线为闭合断面顶点
-;;; 顶面线正序 + 地面线反序，构成填筑区边界
+;;; 顶面线正序 + 地面线反序，构成填筑区边界；
+;;; 地面线必须沿 x 单调（地形线），否则视为误选（如梳状参照线），忽略地面线只用顶面线。
 (defun ljfc-merge-section (top-verts ground-verts / gx sorted)
-  (if ground-verts
+  (if (and ground-verts (>= (length ground-verts) 2) (ljfc-x-monotone ground-verts))
     (progn
       ;; 地面线按 X 排序后反转，使首尾与顶面线两端衔接
       (setq gx (vl-sort ground-verts
@@ -801,15 +875,15 @@
 
 ;;; ①识别设计顶面多段线：返回断面列表
 ;;; 每个断面 = (顶面顶点 地面顶点 设计顶标高 桩号 中线X)
-(defun ljfc-recognize-sections (ss / i e tv gv elev station midx out tl)
+(defun ljfc-recognize-sections (ss / i e ed lay tv gv elev station midx out tl)
   (setq out nil i 0
         tl (ljfc-trim (ljfc-cfg 'top-layer))
   )
   (repeat (sslength ss)
     (setq e (ssname ss i)
-          tv (ljfc-get-vertices e)
+          tv (ljfc-section-candidate-p e)
     )
-    (if (and tv (>= (length tv) 2))
+    (if tv
       (progn
         ;; ②地面线
         (setq gv (ljfc-match-ground tv))
@@ -1782,7 +1856,9 @@
 )
 
 ;;; 命令行选择多段线对象；回车/右键/ESC 返回 nil（取消）
-(defun ljfc-pick-polyline (msg / e ed typ done res)
+;;; allow-own: T=允许选插件生成的分层/参照线（仅「参照标准分层多段线」这一步）
+;;; min-v: 最少顶点数（断面轮廓至少 3 个顶点，过滤 2 顶点旧分层线/中心线）
+(defun ljfc-pick-polyline (msg allow-own min-v / e ed typ lay done res v)
   (setq done nil res nil)
   (while (not done)
     (setq e (entsel msg))
@@ -1790,10 +1866,24 @@
       (setq done T res nil)
       (progn
         (setq ed (entget (car e))
-              typ (cdr (assoc 0 ed)))
-        (if (member typ '("LWPOLYLINE" "POLYLINE"))
-          (progn (setq done T res (car e)))
-          (princ "\n  所选对象不是多段线，请重新选择。")
+              typ (cdr (assoc 0 ed))
+              lay (cdr (assoc 8 ed))
+              v nil)
+        (cond
+          ((not (member typ '("LWPOLYLINE" "POLYLINE")))
+            (princ "\n  所选对象不是多段线，请重新选择。"))
+          ((and (not allow-own) (ljfc-own-layer-p lay))
+            (princ "\n  所选对象是软件生成的线条（分层线/参照线），请选择图纸上的断面轮廓多段线。"))
+          (T
+            (setq v (ljfc-get-vertices (car e)))
+            (cond
+              ((and v (not allow-own) (ljfc-ref-is-comb v))
+                (princ "\n  所选对象是分层参照线（梳状折线），请选择图纸上的断面轮廓多段线。"))
+              ((and min-v (or (null v) (< (length v) min-v)))
+                (princ "\n  所选多段线顶点不足，请选择完整断面轮廓多段线。"))
+              (T (setq done T res (car e)))
+            )
+          )
         )
       )
     )
@@ -1936,12 +2026,12 @@
   (princ "\n  参照线分层：横断面线 → 原地面线 → 路中参照点 → 参照标准分层线 → 基准点（逐步点选，回车或右键退出）")
   (setq go T cnt 0)
   (while go
-    (setq top-e (ljfc-pick-polyline "\n请选择横断面多段线对象<退出键取消选择>:"))
+    (setq top-e (ljfc-pick-polyline "\n请选择横断面多段线对象<退出键取消选择>:" nil 3))
     (if (null top-e)
       (progn (princ "\n  已取消选择。") (setq go nil))
       (progn
         (setq top-v (ljfc-get-vertices top-e))
-        (setq gnd-e (ljfc-pick-polyline "请选择原地面多段线对象<退出键取消选择>:"))
+        (setq gnd-e (ljfc-pick-polyline "请选择原地面多段线对象<退出键取消选择>:" nil 2))
         (if (null gnd-e)
           (progn (princ "\n  已取消选择。") (setq go nil))
           (progn
@@ -1950,7 +2040,7 @@
             (if (null cpt)
               (progn (princ "\n  已取消选择。") (setq go nil))
               (progn
-                (setq base-e (ljfc-pick-polyline "\n请选择参照标准分层多段线对象<退出键取消选择>:"))
+                (setq base-e (ljfc-pick-polyline "\n请选择参照标准分层多段线对象<退出键取消选择>:" T 2))
                 (if (null base-e)
                   (progn (princ "\n  已取消选择。") (setq go nil))
                   (progn
@@ -2030,7 +2120,7 @@
 )
 
 (defun C:LJFC (/ ss i sec results res total top-layer e export-results)
-  (princ "\n=== 路基横断面分层 V8.3（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
+  (princ "\n=== 路基横断面分层 V8.4（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
   (if (not (ljfc-dialog))
     (princ "\n  已取消。")
     (if (= (ljfc-cfg 'run-mode) 1)
@@ -2058,7 +2148,10 @@
         )
         (T (setq ss (ssget '((0 . "LWPOLYLINE,POLYLINE")))))
       )
-      (if (null ss)
+      ;; 过滤掉插件自己生成的图层（LJFC-LINE*/LJFC-REF/LJFC-TEXT...）、
+      ;; 2 顶点旧分层线、梳状参照线，避免把上次的分层产物当成断面
+      (setq ss (ljfc-filter-section-ss ss))
+      (if (or (null ss) (= (sslength ss) 0))
         (princ "\n  未识别到断面，请检查顶面线图层或框选断面。")
         (progn
           ;; 按 ①②③④⑤ 顺序识别断面
@@ -2099,8 +2192,39 @@
   (princ)
 )
 
+;;; 清理插件自己生成的图元（分层线/标注/参照线/填筑范围线），便于重跑前清场
+(defun C:LJFCCLEAN (/ layers lyr ss i e n)
+  (princ "\n=== 清理插件生成的分层线/参照线（V8.4）===")
+  (setq layers '("LJFC-LINE" "LJFC-LINE-96" "LJFC-LINE-94" "LJFC-LINE-93"
+                 "LJFC-TEXT" "LJFC-REF" "LJFC-RANGE")
+        n 0)
+  (if (ljfc-cfg 'layer-line)
+    (setq layers (cons (ljfc-cfg 'layer-line) layers)))
+  (if (ljfc-cfg 'layer-text)
+    (setq layers (cons (ljfc-cfg 'layer-text) layers)))
+  (foreach lyr layers
+    (if (tblsearch "LAYER" lyr)
+      (progn
+        (setq ss (ssget "X" (list (cons 8 lyr))))
+        (if ss
+          (progn
+            (setq i 0)
+            (repeat (sslength ss)
+              (setq e (ssname ss i))
+              (if (entdel e) (setq n (1+ n)))
+              (setq i (1+ i))
+            )
+          )
+        )
+      )
+    )
+  )
+  (princ (strcat "\n  已删除 " (itoa n) " 个插件生成的图元。"))
+  (princ)
+)
+
 ;;; DM 快捷键（与 QTools 一致）
 (defun C:DM () (C:LJFC))
 
-(princ "\n路基横断面分层 V8.3 已加载。命令：LJFC 或 DM")
+(princ "\n路基横断面分层 V8.4 已加载。命令：LJFC 或 DM（清理旧线：LJFCCLEAN）")
 (princ)
