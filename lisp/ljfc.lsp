@@ -1,5 +1,5 @@
 ;;; ============================================================
-;;; LJFC.LSP —— 路基横断面分层插件 V8.4（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
+;;; LJFC.LSP —— 路基横断面分层插件 V8.5（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
 ;;; 命令：LJFC 或 DM
 ;;; 界面/操作与「横断面路基分层3.3」一致：
 ;;;   分层线设置 → 数据导出设置 → 画分层线/参照线分层/提取数据/出资料
@@ -570,7 +570,7 @@
 )
 
 ;;; ---------- 自动标注 ----------
-(defun ljfc-annotate (layers lay station / lyr idx etop ebot area tx str
+(defun ljfc-annotate (layers lay station yoff / lyr idx etop ebot area tx str
                       pad dec-e dec-a text-color text-h align zone)
   (setq idx 1
         pad (ljfc-cfg 'nozero)
@@ -579,6 +579,7 @@
         text-color (ljfc-cfg 'text-color)
         text-h (ljfc-cfg 'text-h)
         align (ljfc-cfg 'align)
+        yoff (if yoff yoff 0.0)
   )
   (foreach lyr layers
     (setq etop (nth 0 lyr) ebot (nth 1 lyr) area (nth 5 lyr)
@@ -586,7 +587,7 @@
           tx (/ (+ (nth 6 lyr) (nth 7 lyr)) 2.0)
           str (strcat
                 (itoa zone) "区-" (itoa (nth 13 lyr)) "层"
-                " H=" (ljfc-fmt ebot dec-e pad)
+                " H=" (ljfc-fmt (+ ebot yoff) dec-e pad)
                 " A=" (ljfc-fmt area dec-a pad)
               )
     )
@@ -614,20 +615,45 @@
 )
 
 ;;; ---------- 桩号文字解析 ----------
-;;; 支持：K6+700 / K6+700.00 / 6700 / 6700.00 / 6+700
+;;; 支持：K6+700 / K6+700.00 / K7+480~K7+580（取区间起点）/ 6700 / 6700.00 / 6+700
+(defun ljfc-leading-num (s / i n ch out)
+  (setq i 1 n (strlen s) out "")
+  (while (and (<= i n)
+              (member (setq ch (substr s i 1))
+                      '("0" "1" "2" "3" "4" "5" "6" "7" "8" "9" ".")))
+    (setq out (strcat out ch) i (1+ i))
+  )
+  out
+)
+;;; 桩号米数格式化：固定 3 位小数后去掉尾零（不依赖 DIMZIN：整数串绝不截尾）
+(defun ljfc-fmt-m (m / s)
+  (setq s (rtos m 2 3))
+  (if (vl-string-search "." s)
+    (progn
+      (while (and (> (strlen s) 0) (= (substr s (strlen s) 1) "0"))
+        (setq s (substr s 1 (1- (strlen s))))
+      )
+      (if (and (> (strlen s) 0) (= (substr s (strlen s) 1) "."))
+        (setq s (substr s 1 (1- (strlen s))))
+      )
+    )
+  )
+  (if (= s "") "0" s)
+)
 (defun ljfc-parse-station-text (txt / up idx kpart mpart km m plain)
   (setq up (strcase (ljfc-trim txt)))
   (setq idx (vl-string-search "+" up))
   (cond
-    ;; 带 + 号：K6+700 或 6+700
+    ;; 带 + 号：K6+700 / 6+700 / K7+480~K7+580（"+" 后截到非数字为止）
+    ;; 注：vl-string-search 返回 0 基下标，"+" 前的字符数 = idx
     (idx
       (setq kpart (substr up 1 idx)
-            mpart (substr up (+ idx 2))
+            mpart (ljfc-leading-num (substr up (+ idx 2)))
             km (ljfc-num (vl-string-subst "" "K" kpart))
             m (ljfc-num mpart)
       )
-      (if (and km m)
-        (strcat "K" (itoa (fix km)) "+" (ljfc-fmt m 3 1))
+      (if (and km m (>= (strlen mpart) 1))
+        (strcat "K" (itoa (fix km)) "+" (ljfc-fmt-m m))
         nil
       )
     )
@@ -639,7 +665,7 @@
           (setq km (fix (/ plain 1000.0))
                 m (- plain (* km 1000.0))
           )
-          (strcat "K" (itoa km) "+" (ljfc-fmt m 3 1))
+          (strcat "K" (itoa km) "+" (ljfc-fmt-m m))
         )
         nil
       )
@@ -755,15 +781,17 @@
   best
 )
 
-;;; ③识别设计顶标高：从顶面上方文字读取高程
+;;; ③识别设计顶标高：从断面上方文字读取高程
+;;; 只接收纯数字高程文字；跳过桩号（含 + / K / ~）、区层标注等非高程文字。
+;;; 多个数字文字时：优先与图面顶面 Y 接近者（同一基准），否则取第一个。
 (defun ljfc-find-design-elev (verts / xs ys xmin xmax ymin ymax ss i e txt v
-                              radius lyr-filter)
+                              radius lyr-filter up best best-d ymax)
   (setq xs (mapcar 'car verts) ys (mapcar 'cadr verts)
         xmin (apply 'min xs) xmax (apply 'max xs)
         ymin (apply 'min ys) ymax (apply 'max ys)
         radius (if (ljfc-cfg 'sta-radius) (ljfc-cfg 'sta-radius) 15.0)
         lyr-filter (ljfc-trim (ljfc-cfg 'elev-layer))
-        v nil
+        best nil best-d nil
   )
   (setq ss
     (if (/= lyr-filter "")
@@ -780,17 +808,38 @@
   (if ss
     (progn
       (setq i 0)
-      (while (and (< i (sslength ss)) (null v))
+      (while (< i (sslength ss))
         (setq e (ssname ss i)
-              txt (cdr (assoc 1 (entget e)))
+              txt (ljfc-trim (cdr (assoc 1 (entget e))))
+              up (strcase txt)
+              v nil
         )
-        ;; 纯数字高程（如 285.36）
-        (setq v (ljfc-num txt))
+        ;; 排除桩号/标注类文字：含 + ~ = 空格 或含中文/字母
+        (if (and (/= txt "")
+                 (not (vl-string-search "+" txt))
+                 (not (vl-string-search "~" txt))
+                 (not (vl-string-search "=" txt))
+                 (not (vl-string-search " " txt))
+                 (not (vl-string-search "区" txt))
+                 (not (vl-string-search "层" txt))
+                 (not (vl-string-search "K" up)))
+          (progn
+            (setq v (ljfc-num txt))
+            (if v
+              (progn
+                (setq v (float v))
+                (if (or (null best) (< (abs (- v ymax)) best-d))
+                  (setq best v best-d (abs (- v ymax)))
+                )
+              )
+            )
+          )
+        )
         (setq i (1+ i))
       )
     )
   )
-  v
+  best
 )
 
 ;;; ---------- 自身生成对象过滤（防止插件产物被再次当作断面/地面线） ----------
@@ -803,6 +852,8 @@
     (progn
       (setq ll (strcase (vl-string-trim " \t\r\n" lay)))
       (or (wcmatch ll "LJFC*")
+          ;; 旧版/第三方路基分层软件生成的分层线图层，同样不是断面轮廓
+          (= ll "分层线")
           (= ll (strcase (ljfc-trim (ljfc-cfg 'layer-line))))
           (= ll (strcase (ljfc-trim (ljfc-cfg 'layer-text)))))
     )
@@ -902,13 +953,15 @@
 )
 
 ;;; ---------- 桩号识别：断面附近文字 ----------
+;;; 桩号文字优先：含 "+" 或以 K/DK/DYK 开头（如 K7+480~K7+580）；
+;;; 纯数字文字（容易被高程标注如 3678.51 误命中）只作次选。
 (defun ljfc-find-station (verts / xs ys xmin xmax ymin ymax ss i e txt found
-                          radius lyr-filter)
+                          radius lyr-filter res up score found-score)
   (setq xs (mapcar 'car verts) ys (mapcar 'cadr verts)
         xmin (apply 'min xs) xmax (apply 'max xs)
         ymin (apply 'min ys) ymax (apply 'max ys)
         radius (if (ljfc-cfg 'sta-radius) (ljfc-cfg 'sta-radius) 15.0)
-        found nil
+        found nil found-score nil
   )
   ;; 若指定桩号图层则按图层过滤，否则按窗口选择
   (setq lyr-filter (ljfc-trim (ljfc-cfg 'sta-layer)))
@@ -929,11 +982,22 @@
   (if ss
     (progn
       (setq i 0)
-      (while (and (< i (sslength ss)) (null found))
+      (while (< i (sslength ss))
         (setq e (ssname ss i)
-              txt (cdr (assoc 1 (entget e)))
+              txt (ljfc-trim (cdr (assoc 1 (entget e))))
+              res (ljfc-parse-station-text txt)
         )
-        (setq found (ljfc-parse-station-text txt))
+        (if res
+          (progn
+            (setq up (strcase txt)
+                  score (if (or (vl-string-search "+" txt)
+                                (wcmatch up "K*,DK*,DYK*"))
+                          0 1))
+            (if (or (null found) (< score found-score))
+              (setq found res found-score score)
+            )
+          )
+        )
         (setq i (1+ i))
       )
     )
@@ -1066,7 +1130,7 @@
       (if (null m) (setq m 0.0))
       (setq m (+ m step))
       (if (>= m 1000.0) (progn (setq km (+ km (fix (/ m 1000.0)))) (setq m (rem m 1000.0))))
-      (strcat "K" (itoa (fix km)) "+" (ljfc-fmt m 3 1))
+      (strcat "K" (itoa (fix km)) "+" (ljfc-fmt-m m))
     )
     sta
   )
@@ -1084,62 +1148,78 @@
 )
 
 ;;; ---------- ⑤识别道路中线，返回中桩 X ----------
-;;; 优先按中线图层查找；中线为竖直线/近竖直多段线，取其在断面
-;;; X 范围内、且最接近顶面中点的那条线的 X。识别不到返回 nil（回退顶面均值）。
-(defun ljfc-find-center-x (top-verts / ml ss i e ed typ verts xs xmin xmax
-                           cx-mid best best-dist d p)
+;;; 指定中线图层时只在该图层找；未指定（默认）时全图找近竖直的线，
+;;; 要求落在断面 X 范围内、竖向范围与断面相交，排除插件自身图层；
+;;; 取最接近断面顶面中点的那条线的 X。识别不到返回 nil（回退顶面均值）。
+(defun ljfc-find-center-x (top-verts / ml ss i e ed typ lay verts xs ys
+                           xmin xmax ymin ymax cx-mid best best-dist d p
+                           lx1 lx2 ly1 ly2 pvx pvy)
   (setq ml (ljfc-trim (ljfc-cfg 'mid-layer)))
-  (setq xs (mapcar 'car top-verts)
+  (setq xs (mapcar 'car top-verts) ys (mapcar 'cadr top-verts)
         xmin (apply 'min xs) xmax (apply 'max xs)
+        ymin (apply 'min ys) ymax (apply 'max ys)
         cx-mid (/ (+ xmin xmax) 2.0)
         best nil best-dist nil
   )
   (if (and (/= ml "") (tblsearch "LAYER" ml))
+    ;; 按图层取直线与多段线
+    (setq ss (ssget "X" (list '(0 . "LINE,LWPOLYLINE,POLYLINE") (cons 8 ml))))
+    ;; 未指定中线图层：全图搜索（后面排除插件自身图层与非竖直对象）
+    (setq ss (ssget "X" '((0 . "LINE,LWPOLYLINE,POLYLINE"))))
+  )
+  (if ss
     (progn
-      ;; 按图层取直线与多段线
-      (setq ss (ssget "X" (list '(0 . "LINE,LWPOLYLINE,POLYLINE") (cons 8 ml))))
-      (if ss
-        (progn
-          (setq i 0)
-          (repeat (sslength ss)
-            (setq e (ssname ss i) ed (entget e) typ (cdr (assoc 0 ed)))
-            (cond
-              ((= typ "LINE")
-                ;; 只认近竖直线：两端 X 差小于两端 Y 差
-                ;; 关键：组码 10/11 可能是标量(X)或点(x y z)，统一用健壮提取
-                (setq verts (list (ljfc-pt10 ed) (ljfc-pt11 ed)))
-                (if (and (car verts) (cadr verts))
-                  (if (<= (ljfc-abs (- (car (car verts)) (car (cadr verts))))
-                          (ljfc-abs (- (cadr (car verts)) (cadr (cadr verts)))))
-                    (setq p (list (/ (+ (car (car verts)) (car (cadr verts))) 2.0)
-                                  (/ (+ (cadr (car verts)) (cadr (cadr verts))) 2.0)))
-                    (setq p nil)
+      (setq i 0)
+      (repeat (sslength ss)
+        (setq e (ssname ss i) ed (entget e)
+              typ (cdr (assoc 0 ed)) lay (cdr (assoc 8 ed)) p nil)
+        (if (not (ljfc-own-layer-p lay))
+          (cond
+            ((= typ "LINE")
+              ;; 只认近竖直线：两端 X 差小于两端 Y 差，且竖向与断面范围相交
+              ;; 关键：组码 10/11 可能是标量(X)或点(x y z)，统一用健壮提取
+              (setq verts (list (ljfc-pt10 ed) (ljfc-pt11 ed)))
+              (if (and (car verts) (cadr verts))
+                (progn
+                  (setq lx1 (car (car verts)) ly1 (cadr (car verts))
+                        lx2 (car (cadr verts)) ly2 (cadr (cadr verts)))
+                  (if (and (<= (ljfc-abs (- lx1 lx2)) (ljfc-abs (- ly1 ly2)))
+                           (<= (min ly1 ly2) (+ ymax 1e-6))
+                           (>= (max ly1 ly2) (- ymin 1e-6)))
+                    (setq p (list (/ (+ lx1 lx2) 2.0) (/ (+ ly1 ly2) 2.0)))
                   )
-                  (setq p nil)
-                )
-              )
-              ((or (= typ "LWPOLYLINE") (= typ "POLYLINE"))
-                (setq verts (ljfc-get-vertices e))
-                (if (and verts (>= (length verts) 2))
-                  (setq p (list (car (nth 0 verts)) (cadr (nth 0 verts))))
-                  (setq p nil)
-                )
-              )
-              (T (setq p nil))
-            )
-            ;; 候选点须落在断面 X 范围内（放宽 2%），取最接近断面中点者
-            (if (and p (>= (car p) (- xmin (* 0.02 (- xmax xmin))))
-                     (<= (car p) (+ xmax (* 0.02 (- xmax xmin)))))
-              (progn
-                (setq d (ljfc-abs (- (car p) cx-mid)))
-                (if (or (null best-dist) (< d best-dist))
-                  (setq best (car p) best-dist d)
                 )
               )
             )
-            (setq i (1+ i))
+            ((or (= typ "LWPOLYLINE") (= typ "POLYLINE"))
+              ;; 多段线中线：x 方向近乎竖直（宽度 ≤ 0.05m）且竖向与断面相交
+              (setq verts (ljfc-get-vertices e))
+              (if (and verts (>= (length verts) 2)
+                       (not (ljfc-ref-is-comb verts)))
+                (progn
+                  (setq pvx (mapcar 'car verts) pvy (mapcar 'cadr verts))
+                  (if (and (<= (- (apply 'max pvx) (apply 'min pvx)) 0.05)
+                           (<= (apply 'min pvy) (+ ymax 1e-6))
+                           (>= (apply 'max pvy) (- ymin 1e-6)))
+                    (setq p (list (car (nth 0 verts)) (cadr (nth 0 verts))))
+                  )
+                )
+              )
+            )
+            (T (setq p nil))
           )
         )
+        ;; 候选点须落在断面 X 范围内（放宽 2%），取最接近断面中点者
+        (if (and p (>= (car p) (- xmin (* 0.02 (- xmax xmin))))
+                 (<= (car p) (+ xmax (* 0.02 (- xmax xmin)))))
+          (progn
+            (setq d (ljfc-abs (- (car p) cx-mid)))
+            (if (or (null best-dist) (< d best-dist))
+              (setq best (car p) best-dist d)
+            )
+          )
+        )
+        (setq i (1+ i))
       )
     )
   )
@@ -1165,7 +1245,7 @@
 )
 
 (defun ljfc-export-all (results / dir prefix fp i res sta layers verts cx lyr pts
-                        pad dec-o dec-e dec-c dec-a f ys factor
+                        pad dec-o dec-e dec-c dec-a f ys factor yoff
                         lyr-sorted seq no zone thick elev xl xr)
   (setq dir (ljfc-cfg 'outdir))
   (if (or (null dir) (= dir "")) (setq dir (getvar "DWGPREFIX")))
@@ -1190,15 +1270,16 @@
         (ljfc-write-line fp '("桩号" "区" "层号" "层厚" "顶高程" "底高程" "顶宽" "底宽" "面积"))
       )
       (foreach res results
-        (setq sta (car res) layers (cadr res))
+        (setq sta (car res) layers (cadr res)
+              yoff (if (nth 4 res) (nth 4 res) 0.0))
         (foreach lyr layers
           (ljfc-write-line fp
             (list sta
               (strcat (itoa (nth 10 lyr)) "区")
               (itoa (nth 13 lyr))
               (ljfc-fmt (nth 2 lyr) dec-e pad)
-              (ljfc-fmt (nth 0 lyr) dec-e pad)
-              (ljfc-fmt (nth 1 lyr) dec-e pad)
+              (ljfc-fmt (+ (nth 0 lyr) yoff) dec-e pad)
+              (ljfc-fmt (+ (nth 1 lyr) yoff) dec-e pad)
               (ljfc-fmt (nth 3 lyr) dec-o pad)
               (ljfc-fmt (nth 4 lyr) dec-o pad)
               (ljfc-fmt (nth 5 lyr) dec-a pad)
@@ -1218,7 +1299,8 @@
         (ljfc-write-line fp '("桩号" "层号" "位置" "偏距" "高程" "X坐标" "Y坐标"))
       )
       (foreach res results
-        (setq sta (car res) layers (cadr res) verts (caddr res) cx (cadddr res))
+        (setq sta (car res) layers (cadr res) verts (caddr res) cx (cadddr res)
+              yoff (if (nth 4 res) (nth 4 res) 0.0))
         (foreach lyr layers
           (setq pts (ljfc-extract-points lyr verts cx
                       (if (= (ljfc-cfg 'mode) 2) 1 0)))
@@ -1228,7 +1310,7 @@
                 (itoa (nth 13 lyr))
                 (car p)
                 (ljfc-fmt (- (cadr p) cx) dec-o pad)
-                (ljfc-fmt (caddr p) dec-e pad)
+                (ljfc-fmt (+ (caddr p) yoff) dec-e pad)
                 (ljfc-fmt (* (cadr p) factor) dec-c pad)
                 (ljfc-fmt (* (caddr p) factor) dec-c pad)
               )
@@ -1248,12 +1330,13 @@
         (ljfc-write-line fp '("层号" "桩号" "区" "层顶高程" "层底高程" "层厚" "层面积"))
       )
       (foreach res results
-        (setq sta (car res) layers (cadr res))
+        (setq sta (car res) layers (cadr res)
+              yoff (if (nth 4 res) (nth 4 res) 0.0))
         (foreach lyr layers
           (ljfc-write-line fp
             (list (itoa (nth 13 lyr)) sta (strcat (itoa (nth 10 lyr)) "区")
-              (ljfc-fmt (nth 0 lyr) dec-e pad)
-              (ljfc-fmt (nth 1 lyr) dec-e pad)
+              (ljfc-fmt (+ (nth 0 lyr) yoff) dec-e pad)
+              (ljfc-fmt (+ (nth 1 lyr) yoff) dec-e pad)
               (ljfc-fmt (nth 2 lyr) dec-e pad)
               (ljfc-fmt (nth 5 lyr) dec-a pad)
             )
@@ -1272,12 +1355,13 @@
         (ljfc-write-line fp '("桩号" "层号" "区" "层顶高程" "层底高程" "累计面积"))
       )
       (foreach res results
-        (setq sta (car res) layers (cadr res))
+        (setq sta (car res) layers (cadr res)
+              yoff (if (nth 4 res) (nth 4 res) 0.0))
         (foreach lyr layers
           (ljfc-write-line fp
             (list sta (itoa (nth 13 lyr)) (strcat (itoa (nth 10 lyr)) "区")
-              (ljfc-fmt (nth 0 lyr) dec-e pad)
-              (ljfc-fmt (nth 1 lyr) dec-e pad)
+              (ljfc-fmt (+ (nth 0 lyr) yoff) dec-e pad)
+              (ljfc-fmt (+ (nth 1 lyr) yoff) dec-e pad)
               (ljfc-fmt (nth 5 lyr) dec-a pad)
             )
           )
@@ -1295,12 +1379,13 @@
         (ljfc-write-line fp '("桩号" "顶点数" "区顶高程" "地面高程" "层数" "总面积" "状态"))
       )
       (foreach res results
-        (setq sta (car res) layers (cadr res) verts (caddr res))
+        (setq sta (car res) layers (cadr res) verts (caddr res)
+              yoff (if (nth 4 res) (nth 4 res) 0.0))
         (setq ys (mapcar 'cadr verts))
         (ljfc-write-line fp
           (list sta (itoa (length verts))
-            (ljfc-fmt (apply 'max ys) dec-e pad)
-            (ljfc-fmt (apply 'min ys) dec-e pad)
+            (ljfc-fmt (+ (apply 'max ys) yoff) dec-e pad)
+            (ljfc-fmt (+ (apply 'min ys) yoff) dec-e pad)
             (itoa (length layers))
             (ljfc-fmt (apply '+ (mapcar '(lambda (L) (nth 5 L)) layers)) dec-a pad)
             "OK"
@@ -1321,7 +1406,8 @@
             (ljfc-write-line fp '("桩号" "层号" "位置" "偏距" "实地X" "实地Y" "高程"))
           )
           (foreach res results
-            (setq sta (car res) layers (cadr res) verts (caddr res) cx (cadddr res))
+            (setq sta (car res) layers (cadr res) verts (caddr res) cx (cadddr res)
+                  yoff (if (nth 4 res) (nth 4 res) 0.0))
             (foreach lyr layers
               (setq pts (ljfc-extract-points lyr verts cx
                           (if (= (ljfc-cfg 'mode) 2) 1 0)))
@@ -1331,7 +1417,7 @@
                     (ljfc-fmt (- (cadr p) cx) dec-o pad)
                     (ljfc-fmt (* (cadr p) factor) dec-c pad)
                     (ljfc-fmt (* (caddr p) factor) dec-c pad)
-                    (ljfc-fmt (caddr p) dec-e pad)
+                    (ljfc-fmt (+ (caddr p) yoff) dec-e pad)
                   )
                 )
               )
@@ -1354,7 +1440,8 @@
       (ljfc-write-line fp
         '("桩号" "偏距" "标高" "层厚" "层数" "区域" "备注" "填筑日期"))
       (foreach res results
-        (setq sta (car res) layers (cadr res) cx (cadddr res))
+        (setq sta (car res) layers (cadr res) cx (cadddr res)
+              yoff (if (nth 4 res) (nth 4 res) 0.0))
         (setq lyr-sorted (vl-sort layers
           '(lambda (a b) (> (nth 0 a) (nth 0 b)))))  ; 顶→底排序
         (setq total (length lyr-sorted) seq 0)
@@ -1363,7 +1450,7 @@
                 zone (nth 10 lyr)
                 no (- total (1- seq))                ; 顶层=总层数，底层=1
                 thick (nth 2 lyr)
-                elev (nth 0 lyr)
+                elev (+ (nth 0 lyr) yoff)
                 xl (nth 8 lyr) xr (nth 9 lyr))        ; 层顶左/右 X
           ;; 左侧（偏距为负）
           (ljfc-write-line fp
@@ -1734,12 +1821,13 @@
 ;;; 处理单个断面：sec = (顶面顶点 地面顶点 设计顶标高 桩号)
 (defun ljfc-process-section (sec idx / top-verts ground-verts elev station midx
                              verts ys ytop ybot bands layers cx deduct-polys
-                             start-no results)
+                             start-no results yoff)
   (setq top-verts (nth 0 sec)
         ground-verts (nth 1 sec)
         elev (nth 2 sec)
         station (nth 3 sec)
         midx (nth 4 sec)
+        yoff 0.0
   )
   (if (and top-verts (>= (length top-verts) 2))
     (progn
@@ -1749,8 +1837,16 @@
             ytop (apply 'max ys)
             ybot (apply 'min ys)
       )
-      ;; ③设计顶标高：识别到则覆盖顶面高程
-      (if elev (setq ytop elev))
+      ;; ③设计顶标高：文字高程与图面 Y 同一基准（相差 ≤2m）时覆盖顶面高程；
+      ;; 图面 Y 为投影北坐标（如 3283923.6，高程文字 3678.51，差一个常数偏移）时：
+      ;; 几何计算仍用图面 Y，仅把偏移量用于标注/导出的标高列，
+      ;; 否则把 ytop 改成 3678 会小于 ybot 导致分层数为 0、一条线都画不出。
+      (if elev
+        (if (<= (abs (- elev ytop)) 2.0)
+          (setq ytop elev)
+          (setq yoff (- elev ytop))
+        )
+      )
       ;; 首层填筑设置：覆盖顶/底高程
       (if (ljfc-cfg 'first-top) (setq ytop (ljfc-cfg 'first-top)))
       (if (ljfc-cfg 'first-bot) (setq ybot (ljfc-cfg 'first-bot)))
@@ -1814,10 +1910,10 @@
       (if (and (= (ljfc-cfg 'do-annotate) 1) (< (ljfc-cfg 'run-mode) 2))
         (progn
           (ljfc-ensure-layer (ljfc-cfg 'layer-text) (ljfc-cfg 'text-color))
-          (ljfc-annotate layers (ljfc-cfg 'layer-text) station)
+          (ljfc-annotate layers (ljfc-cfg 'layer-text) station yoff)
         )
       )
-      (setq results (list station layers verts cx))
+      (setq results (list station layers verts cx yoff))
       ;; 诊断：地面线有无、中桩来源、层数——便于定位"不画线"问题
       (princ (strcat "\n  [" station "] 地面线:"
                      (if ground-verts "已识别" "未识别(用顶面闭合)")
@@ -1827,6 +1923,10 @@
                      " 面积:"
                      (ljfc-fmt (apply '+ (mapcar '(lambda (L) (nth 5 L)) layers))
                                (ljfc-cfg 'dec-area) (ljfc-cfg 'nozero)) " m2"))
+      (if (> (abs yoff) 1e-9)
+        (princ (strcat "\n    [提示] 图面Y为投影坐标，标高按文字换算(偏移 "
+                       (rtos yoff 2 3) " m)，几何按图面坐标绘制"))
+      )
       (if (= (length layers) 0)
         (princ "\n    [警告] 层数为0：检查层厚配置与顶面线是否为闭合断面")
       )
@@ -1892,21 +1992,41 @@
 )
 
 ;;; 多段线上给定 X 处的标高（用于把点选点投影到线上）
-(defun ljfc-y-at-x (verts x / n i a b x1 y1 x2 y2 res lo hi)
-  (setq n (length verts) i 0 res nil)
-  (while (and (< i (1- n)) (null res))
-    (setq a (nth i verts) b (nth (1+ i) verts)
-          x1 (car a) y1 (cadr a) x2 (car b) y2 (cadr b))
-    (setq lo (if (< x1 x2) x1 x2) hi (if (< x1 x2) x2 x1))
-    (if (and (>= x (+ lo -1e-6)) (<= x (+ hi 1e-6)))
-      (if (<= (abs (- x2 x1)) 1e-9)
-        (setq res (if (> y1 y2) y1 y2))
-        (setq res (+ y1 (* (/ (- x x1) (- x2 x1)) (- y2 y1))))
+;;; 同时检查闭合边（末点→首点）：闭合断面多段线的设计顶面线正是这条闭合边；
+;;; 同一 X 有多个交点时取与点选点 click-y 最接近者（未给 click-y 时取最高点）。
+(defun ljfc-y-at-x (verts x click-y / n i a b x1 y1 x2 y2 lo hi cand d best best-d)
+  (setq n (length verts) i 0 cand nil)
+  (if (>= n 2)
+    (progn
+      (while (<= i (1- n))
+        (setq a (nth i verts)
+              b (nth (rem (1+ i) n) verts)
+              x1 (car a) y1 (cadr a) x2 (car b) y2 (cadr b))
+        (setq lo (if (< x1 x2) x1 x2) hi (if (< x1 x2) x2 x1))
+        (if (and (>= x (+ lo -1e-6)) (<= x (+ hi 1e-6)))
+          (if (<= (abs (- x2 x1)) 1e-9)
+            (setq cand (cons (if (> y1 y2) y1 y2) cand))
+            (setq cand (cons (+ y1 (* (/ (- x x1) (- x2 x1)) (- y2 y1))) cand))
+          )
+        )
+        (setq i (1+ i))
       )
     )
-    (setq i (1+ i))
   )
-  res
+  (cond
+    ((null cand) nil)
+    ((and click-y (> (length cand) 1))
+      (setq best nil best-d nil)
+      (foreach d cand
+        (if (or (null best-d) (< (abs (- d click-y)) best-d))
+          (setq best d best-d (abs (- d click-y)))
+        )
+      )
+      best
+    )
+    (click-y (car cand))
+    (T (apply 'max cand))
+  )
 )
 
 ;;; 判断是否为“梳状”参照线（水平层线首尾相连）：水平段占比 >= 50% 且至少 2 个层界标高
@@ -2050,7 +2170,7 @@
                       (progn (princ "\n  已取消选择。") (setq go nil))
                       (progn
                         ;; 顶面线上的路中参照标高（点选点投影到顶面线）
-                        (setq ytop (ljfc-y-at-x top-v (car cpt)))
+                        (setq ytop (ljfc-y-at-x top-v (car cpt) (cadr cpt)))
                         (if (null ytop) (setq ytop (cadr cpt)))
                         ;; 合并断面
                         (setq merged (ljfc-merge-section top-v gnd-v))
@@ -2065,7 +2185,7 @@
                         (if (ljfc-ref-is-comb ref-v)
                           ;; 参照线为分层参照线：按其层界深度分层
                           (progn
-                            (setq yb (ljfc-y-at-x ref-v (car basept)))
+                            (setq yb (ljfc-y-at-x ref-v (car basept) (cadr basept)))
                             (if (null yb) (setq yb (cadr basept)))
                             (setq depths (ljfc-ref-depths ref-v yb))
                             (setq layers (ljfc-ref-layers depths ytop merged deduct-polys))
@@ -2120,7 +2240,7 @@
 )
 
 (defun C:LJFC (/ ss i sec results res total top-layer e export-results)
-  (princ "\n=== 路基横断面分层 V8.4（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
+  (princ "\n=== 路基横断面分层 V8.5（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
   (if (not (ljfc-dialog))
     (princ "\n  已取消。")
     (if (= (ljfc-cfg 'run-mode) 1)
@@ -2168,7 +2288,7 @@
               results
               (mapcar
                 '(lambda (r) (list (car r) (ljfc-filter-zone (cadr r))
-                                    (caddr r) (nth 3 r)))
+                                    (caddr r) (nth 3 r) (nth 4 r)))
                 results)
             )
           )
@@ -2194,7 +2314,7 @@
 
 ;;; 清理插件自己生成的图元（分层线/标注/参照线/填筑范围线），便于重跑前清场
 (defun C:LJFCCLEAN (/ layers lyr ss i e n)
-  (princ "\n=== 清理插件生成的分层线/参照线（V8.4）===")
+  (princ "\n=== 清理插件生成的分层线/参照线（V8.5）===")
   (setq layers '("LJFC-LINE" "LJFC-LINE-96" "LJFC-LINE-94" "LJFC-LINE-93"
                  "LJFC-TEXT" "LJFC-REF" "LJFC-RANGE")
         n 0)
@@ -2226,5 +2346,5 @@
 ;;; DM 快捷键（与 QTools 一致）
 (defun C:DM () (C:LJFC))
 
-(princ "\n路基横断面分层 V8.4 已加载。命令：LJFC 或 DM（清理旧线：LJFCCLEAN）")
+(princ "\n路基横断面分层 V8.5 已加载。命令：LJFC 或 DM（清理旧线：LJFCCLEAN）")
 (princ)
