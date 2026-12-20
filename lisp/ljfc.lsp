@@ -10,6 +10,9 @@
 
 (vl-load-com)
 
+;;; 版本变量（供 acaddoc / 现场排查确认实际加载到的版本）
+(setq *ljfc-version* "V8.5")
+
 ;;; ---------- 全局配置 ----------
 (setq *ljfc-cfg*
   (list
