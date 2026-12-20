@@ -91,13 +91,11 @@ cad-subgrade-layer/
 
 1. 将 `lisp/` 目录下的 `ljfc.lsp` 和 `ljfc.dcl` 放在**同一目录**（建议放入 CAD 支持文件搜索路径，如 AutoCAD 2022 安装根目录）。
 2. 在 CAD 中执行 `APPLOAD`，选择 `ljfc.lsp` 加载；或将文件拖入绘图区。
-3. **无管理员权限时（本机已采用）**：把 `ljfc.lsp`、`ljfc.dcl` 复制到用户级支持目录 `%APPDATA%\Autodesk\AutoCAD 2022\R24.1\chs\Support\`，并在同目录新建 `acaddoc.lsp`：
-   ```lisp
-   (if (findfile "C:/Users/w6925/AppData/Roaming/Autodesk/AutoCAD 2022/R24.1/chs/Support/ljfc.lsp")
-     (load "C:/Users/w6925/AppData/Roaming/Autodesk/AutoCAD 2022/R24.1/chs/Support/ljfc.lsp" nil)
-   )
-   ```
-   之后每次打开图纸会自动加载最新版，命令行输入 LJFC 即可（可用 `(princ *ljfc-version*)` 确认版本；不要再 APPLOAD 安装目录里的旧文件）。
+2. **无管理员权限时（本机已采用，一次安装永久自动加载）**：运行根目录 `install_to_cad.bat`（或手动）把 `ljfc.lsp`、`ljfc.dcl` 复制到用户级支持目录 `%APPDATA%\Autodesk\AutoCAD 2022\R24.1\chs\Support\`，然后用 `tools/setup_autoload.ps1` 写入两层保险：
+   - **用户级 `acaddoc.lsp`**（同目录）：每次打开图纸时自动 `load` 该目录的 `ljfc.lsp`（纯 ASCII，避免编码问题）；
+   - **APPLOAD 启动套件**：在当前用户注册表 `HKCU\Software\Autodesk\AutoCAD\R24.1\ACAD-*\Profiles\<配置>\Dialogs\Appload\Startup` 的 `NumStartup` / `1Startup` 中登记 `ljfc.lsp`，对本机全部 4 个配置（`Unnamed Profile`、`未命名配置`、`CASS11`、`TArch20V9`）都生效。这样即使某些配置的支持搜索路径不同、或 `acaddoc.lsp` 未生效，打开图纸仍会自动加载。
+   - 安装后**重启一次 AutoCAD** 生效；之后每次打开/新建图纸都会自动加载 V8.5，无需再手动 `APPLOAD`。命令行输入 `(princ *ljfc-version*)` 应输出 `"V8.5"`，再输入 `LJFC` 即可；**不要再 APPLOAD 安装目录里的旧文件**。
+   - 卸载：删除 `%APPDATA%\...\Support\acaddoc.lsp`，并在 APPLOAD 启动套件中移除 `ljfc.lsp`。
 3. 命令行输入 `LJFC` 或 `DM` 启动。
 
 > **DCL 编码提醒**：`ljfc.dcl` 必须是 **GBK 编码 + CRLF 换行**，否则 AutoCAD 中文版会按 GBK 逐字节解析导致引号被吞、弹出一连串语法错误。仓库中的文件已按要求编码。
