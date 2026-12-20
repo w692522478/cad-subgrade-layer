@@ -1,5 +1,5 @@
 ;;; ============================================================
-;;; LJFC.LSP —— 路基横断面分层插件 V8.2（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
+;;; LJFC.LSP —— 路基横断面分层插件 V8.3（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
 ;;; 命令：LJFC 或 DM
 ;;; 界面/操作与「横断面路基分层3.3」一致：
 ;;;   分层线设置 → 数据导出设置 → 画分层线/参照线分层/提取数据/出资料
@@ -51,7 +51,7 @@
     ;; V7.2 识别/扣除（保留在二级设置里）
     (cons 'batch        1)
     (cons 'multi-mode   0)
-    (cons 'deduct       1)
+    (cons 'deduct       0)    ; 区域扣除默认关闭（避免自动裁剪分层线）
     (cons 'deduct-layer "挡墙块")
     (cons 'top-layer    "")
     (cons 'ground-layer "")
@@ -868,8 +868,10 @@
 )
 
 ;;; ---------- 区域扣除：从挡墙图层读取闭合多段线 ----------
-(defun ljfc-get-deduct-polys (layer / ss i e verts out)
-  (setq out nil layer (ljfc-trim layer))
+(defun ljfc-get-deduct-polys (layer xmin xmax ymin ymax / ss i e verts out
+                              use-bbox pxmin pxmax pymin pymax xs ys)
+  (setq out nil layer (ljfc-trim layer)
+        use-bbox (and xmin xmax ymin ymax))
   (if (and (/= layer "") (tblsearch "LAYER" layer))
     (progn
       (setq ss (ssget "X" (list '(0 . "LWPOLYLINE,POLYLINE") (cons 8 layer))))
@@ -881,7 +883,22 @@
                   verts (ljfc-get-vertices e)
             )
             (if (and verts (>= (length verts) 3))
-              (setq out (cons verts out))
+              (progn
+                (setq pxmin nil)
+                (if use-bbox
+                  (progn
+                    (setq xs (mapcar 'car verts) ys (mapcar 'cadr verts)
+                          pxmin (apply 'min xs) pxmax (apply 'max xs)
+                          pymin (apply 'min ys) pymax (apply 'max ys))
+                  )
+                )
+                ;; 只取与当前断面范围相交的扣除块，避免其它断面/图块误裁剪
+                (if (or (not use-bbox)
+                        (and (<= pxmin (+ xmax 1e-6)) (>= pxmax (- xmin 1e-6))
+                             (<= pymin (+ ymax 1e-6)) (>= pymax (- ymin 1e-6))))
+                  (setq out (cons verts out))
+                )
+              )
             )
             (setq i (1+ i))
           )
@@ -1584,7 +1601,7 @@
       (cons 'station "K0+000") (cons 'step 20.0) (cons 'outdir "")
       (cons 'layer-line "LJFC-LINE") (cons 'layer-text "LJFC-TEXT")
       (cons 'text-h 0.3) (cons 'do-draw 1) (cons 'do-annotate 1) (cons 'do-export 1)
-      (cons 'batch 1) (cons 'multi-mode 0) (cons 'deduct 1) (cons 'deduct-layer "挡墙块")
+      (cons 'batch 1) (cons 'multi-mode 0) (cons 'deduct 0) (cons 'deduct-layer "挡墙块")
       (cons 'top-layer "") (cons 'ground-layer "") (cons 'elev-layer "") (cons 'sta-layer "")
       (cons 'mid-layer "") (cons 'sta-radius 15.0)
       (cons 'random 0) (cons 'rand-min 0.25) (cons 'rand-max 0.3)
@@ -1691,7 +1708,9 @@
       ;; 区域扣除
       (setq deduct-polys
         (if (= (ljfc-cfg 'deduct) 1)
-          (ljfc-get-deduct-polys (ljfc-cfg 'deduct-layer))
+          (ljfc-get-deduct-polys (ljfc-cfg 'deduct-layer)
+            (apply 'min (mapcar 'car verts)) (apply 'max (mapcar 'car verts))
+            (apply 'min (mapcar 'cadr verts)) (apply 'max (mapcar 'cadr verts)))
           nil)
       )
       ;; 分区层带 → 计算层 → 编号
@@ -1949,7 +1968,10 @@
                               ybot (apply 'min ys))
                         (setq deduct-polys
                           (if (= (ljfc-cfg 'deduct) 1)
-                            (ljfc-get-deduct-polys (ljfc-cfg 'deduct-layer)) nil))
+                            (ljfc-get-deduct-polys (ljfc-cfg 'deduct-layer)
+                              (apply 'min (mapcar 'car merged)) (apply 'max (mapcar 'car merged))
+                              (apply 'min (mapcar 'cadr merged)) (apply 'max (mapcar 'cadr merged)))
+                            nil))
                         (if (ljfc-ref-is-comb ref-v)
                           ;; 参照线为分层参照线：按其层界深度分层
                           (progn
@@ -2008,7 +2030,7 @@
 )
 
 (defun C:LJFC (/ ss i sec results res total top-layer e export-results)
-  (princ "\n=== 路基横断面分层 V8.2（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
+  (princ "\n=== 路基横断面分层 V8.3（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
   (if (not (ljfc-dialog))
     (princ "\n  已取消。")
     (if (= (ljfc-cfg 'run-mode) 1)
@@ -2080,5 +2102,5 @@
 ;;; DM 快捷键（与 QTools 一致）
 (defun C:DM () (C:LJFC))
 
-(princ "\n路基横断面分层 V8.2 已加载。命令：LJFC 或 DM")
+(princ "\n路基横断面分层 V8.3 已加载。命令：LJFC 或 DM")
 (princ)
