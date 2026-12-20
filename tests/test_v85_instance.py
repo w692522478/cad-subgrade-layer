@@ -304,7 +304,7 @@ class TestV85LispGuards(unittest.TestCase):
         self.assertIn('"分层线"', b)
 
     def test_version_bumped(self):
-        self.assertIn("V8.5", self.lsp)
+        self.assertIn("V8.6", self.lsp)
         self.assertNotIn("V8.4", self.lsp)
 
 

@@ -1,5 +1,5 @@
 ;;; ============================================================
-;;; LJFC.LSP —— 路基横断面分层插件 V8.5（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
+;;; LJFC.LSP —— 路基横断面分层插件 V8.6（分层工具3.0/3.3 界面 + 2.0参照线分层流程）
 ;;; 命令：LJFC 或 DM
 ;;; 界面/操作与「横断面路基分层3.3」一致：
 ;;;   分层线设置 → 数据导出设置 → 画分层线/参照线分层/提取数据/出资料
@@ -11,7 +11,7 @@
 (vl-load-com)
 
 ;;; 版本变量（供 acaddoc / 现场排查确认实际加载到的版本）
-(setq *ljfc-version* "V8.5")
+(setq *ljfc-version* "V8.6")
 
 ;;; ---------- 全局配置 ----------
 (setq *ljfc-cfg*
@@ -84,7 +84,7 @@
     (cons 'c96-list     "20,20,20,20")
     (cons 'custom94     0)
     (cons 'c94-list     "23,23,24")
-    (cons 'custom93     0)      ; ★ 93区自定义分层开关
+    (cons 'custom93     1)      ; ★ 93区自定义分层开关（默认开启，与 DCL 勾选状态一致）
     (cons 'c93-list     "25,25,25,25")  ; ★ 93区自定义层厚序列(cm)
     (cons 'midoff-on    1)      ; 参照距路中偏距开关
     (cons 'midoff       0.0)    ; 参照距路中偏距（左负右正）
@@ -929,13 +929,16 @@
 
 ;;; ①识别设计顶面多段线：返回断面列表
 ;;; 每个断面 = (顶面顶点 地面顶点 设计顶标高 桩号 中线X)
-(defun ljfc-recognize-sections (ss / i e ed lay tv gv elev station midx out tl)
+(defun ljfc-recognize-sections (ss / i e ed lay tv gv elev station midx closed out tl)
   (setq out nil i 0
         tl (ljfc-trim (ljfc-cfg 'top-layer))
   )
   (repeat (sslength ss)
     (setq e (ssname ss i)
+          ed (entget e)
           tv (ljfc-section-candidate-p e)
+          ;; 闭合轮廓多段线：边界本身包含地面线，诊断信息据实显示
+          closed (and ed (logand 1 (cdr (assoc 70 ed))))
     )
     (if tv
       (progn
@@ -947,7 +950,7 @@
         (setq station (ljfc-find-station tv))
         ;; ⑤道路中线（中桩 X，偏距基准）
         (setq midx (ljfc-find-center-x tv))
-        (setq out (cons (list tv gv elev station midx) out))
+        (setq out (cons (list tv gv elev station midx closed) out))
       )
     )
     (setq i (1+ i))
@@ -1487,13 +1490,13 @@
   ;; 横坡
   (set_tile "rb_slope2" (if (= (ljfc-cfg 'slope-mode) 1) "1" "0"))
   (set_tile "rb_slope1" (if (= (ljfc-cfg 'slope-mode) 2) "1" "0"))
-  (ljfc-set-tile "t_slope_l" (rtos (ljfc-cfg 'slope-l) 2 2))
-  (ljfc-set-tile "t_slope_r" (rtos (ljfc-cfg 'slope-r) 2 2))
-  (ljfc-set-tile "t_scale_x" (rtos (ljfc-cfg 'plot-x) 2 4))
-  (ljfc-set-tile "t_scale_y" (rtos (ljfc-cfg 'plot-y) 2 4))
+  (ljfc-set-tile "t_slope_l" (ljfc-fmt (ljfc-cfg 'slope-l) 2 0))
+  (ljfc-set-tile "t_slope_r" (ljfc-fmt (ljfc-cfg 'slope-r) 2 0))
+  (ljfc-set-tile "t_scale_x" (ljfc-fmt (ljfc-cfg 'plot-x) 4 0))
+  (ljfc-set-tile "t_scale_y" (ljfc-fmt (ljfc-cfg 'plot-y) 4 0))
   ;; 93区层厚 / 结构层厚
-  (ljfc-set-tile "t93cm" (rtos (ljfc-cfg 'z93cm) 2 2))
-  (ljfc-set-tile "t_struct" (rtos (ljfc-cfg 'struct) 2 3))
+  (ljfc-set-tile "t93cm" (ljfc-fmt (ljfc-cfg 'z93cm) 2 0))
+  (ljfc-set-tile "t_struct" (ljfc-fmt (ljfc-cfg 'struct) 3 0))
   ;; 自定义 96/94/93 区层厚（cm，半角逗号分隔）
   (set_tile "cb_c96" (itoa (ljfc-cfg 'custom96)))
   (ljfc-set-tile "t_c96" (ljfc-cfg 'c96-list))
@@ -1503,7 +1506,7 @@
   (ljfc-set-tile "t_c93" (ljfc-cfg 'c93-list))
   ;; 参照偏距 / 参照线 / 统一层厚
   (set_tile "cb_midoff" (itoa (ljfc-cfg 'midoff-on)))
-  (ljfc-set-tile "t_midoff" (rtos (ljfc-cfg 'midoff) 2 3))
+  (ljfc-set-tile "t_midoff" (ljfc-fmt (ljfc-cfg 'midoff) 3 0))
   (set_tile "cb_keepref" (itoa (ljfc-cfg 'keepref)))
   (set_tile "cb_uniform" (itoa (ljfc-cfg 'uniform)))
   ;; 数据导出设置
@@ -1822,7 +1825,7 @@
 )
 ;;; ==================== 处理单个断面 ====================
 ;;; 处理单个断面：sec = (顶面顶点 地面顶点 设计顶标高 桩号)
-(defun ljfc-process-section (sec idx / top-verts ground-verts elev station midx
+(defun ljfc-process-section (sec idx / top-verts ground-verts elev station midx closed
                              verts ys ytop ybot bands layers cx deduct-polys
                              start-no results yoff)
   (setq top-verts (nth 0 sec)
@@ -1830,6 +1833,7 @@
         elev (nth 2 sec)
         station (nth 3 sec)
         midx (nth 4 sec)
+        closed (nth 5 sec)
         yoff 0.0
   )
   (if (and top-verts (>= (length top-verts) 2))
@@ -1919,7 +1923,9 @@
       (setq results (list station layers verts cx yoff))
       ;; 诊断：地面线有无、中桩来源、层数——便于定位"不画线"问题
       (princ (strcat "\n  [" station "] 地面线:"
-                     (if ground-verts "已识别" "未识别(用顶面闭合)")
+                     (cond (ground-verts "已识别")
+                           (closed "已识别(闭合轮廓)")
+                           (T "未识别(用顶面闭合)"))
                      " 中桩:" (if midx "中线" "顶面均值")
                      " 顶点:" (itoa (length verts))
                      " 层:" (itoa (length layers))
@@ -2243,7 +2249,7 @@
 )
 
 (defun C:LJFC (/ ss i sec results res total top-layer e export-results)
-  (princ "\n=== 路基横断面分层 V8.5（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
+  (princ "\n=== 路基横断面分层 V8.6（分层工具3.0/3.3 界面 + 2.0参照线分层流程）===")
   (if (not (ljfc-dialog))
     (princ "\n  已取消。")
     (if (= (ljfc-cfg 'run-mode) 1)
@@ -2317,7 +2323,7 @@
 
 ;;; 清理插件自己生成的图元（分层线/标注/参照线/填筑范围线），便于重跑前清场
 (defun C:LJFCCLEAN (/ layers lyr ss i e n)
-  (princ "\n=== 清理插件生成的分层线/参照线（V8.5）===")
+  (princ "\n=== 清理插件生成的分层线/参照线（V8.6）===")
   (setq layers '("LJFC-LINE" "LJFC-LINE-96" "LJFC-LINE-94" "LJFC-LINE-93"
                  "LJFC-TEXT" "LJFC-REF" "LJFC-RANGE")
         n 0)
@@ -2349,5 +2355,5 @@
 ;;; DM 快捷键（与 QTools 一致）
 (defun C:DM () (C:LJFC))
 
-(princ "\n路基横断面分层 V8.5 已加载。命令：LJFC 或 DM（清理旧线：LJFCCLEAN）")
+(princ "\n路基横断面分层 V8.6 已加载。命令：LJFC 或 DM（清理旧线：LJFCCLEAN）")
 (princ)

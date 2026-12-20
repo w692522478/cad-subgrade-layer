@@ -1,4 +1,4 @@
-# LJFC V8.5 auto-load setup (user-level, no administrator needed)
+# LJFC V8.6 auto-load setup (user-level, no administrator needed)
 # 1) writes acaddoc.lsp into the user AutoCAD Support folder
 # 2) registers ljfc.lsp in the APPLOAD Startup Suite for every AutoCAD profile
 # Pure ASCII to avoid code page issues in Windows PowerShell 5.1.
@@ -18,7 +18,7 @@ if (-not (Test-Path -LiteralPath $lsp)) {
 $lspFwd = $lsp.Replace("\", "/")
 
 $acaddoc = @"
-;;; LJFC V8.5 auto-load (user-level Support folder), runs on every drawing open.
+;;; LJFC V8.6 auto-load (user-level Support folder), runs on every drawing open.
 ;;; Keep this file and ljfc.lsp / ljfc.dcl in the same folder.
 ;;; To disable: delete this file and remove ljfc.lsp from APPLOAD Startup Suite.
 ;;; Pure ASCII on purpose (no encoding issues on any AutoCAD locale).
@@ -26,8 +26,8 @@ $acaddoc = @"
 (cond
   ((not (findfile ljfc-autoload-file))
    (princ "\n[LJFC] ljfc.lsp not found, skipped."))
-  ((and (boundp '*ljfc-version*) (equal *ljfc-version* "V8.5"))
-   (princ "\n[LJFC] V8.5 already loaded."))
+  ((and (boundp '*ljfc-version*) (equal *ljfc-version* "V8.6"))
+   (princ "\n[LJFC] V8.6 already loaded."))
   (T
    (if (load ljfc-autoload-file nil)
      (princ (strcat "\n[LJFC] " *ljfc-version* " auto-loaded. Type LJFC to start."))
